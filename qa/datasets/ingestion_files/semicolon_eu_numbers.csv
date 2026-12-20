@@ -1,0 +1,4 @@
+PO Reference;Supplier;Item Code;Product Qty;Purchase UOM;Unit Price;Required By;Internal Remarks
+00451;SUP-CH-01;PART-BRG-100;12,5;EA;"$1,250.50";10/11/2026;Extra col A
+00452;SUP-CH-02;PART-GSK-200;1.250,50;EA;"EUR 1.250,50";12-Sept-2026;Extra col B
+00453;SUP-CH-03;PART-SHF-300;N/A;EA;-25.00;2026-10-15;Invalid qty & negative price

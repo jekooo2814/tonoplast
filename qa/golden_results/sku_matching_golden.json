@@ -1,0 +1,322 @@
+[
+  {
+    "id": "SKU-01",
+    "scenario": "exact",
+    "raw_sku": "ENG-BRG-6204-01",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-02",
+    "scenario": "case_whitespace",
+    "raw_sku": " eng-brg-6204-01 ",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-03",
+    "scenario": "hyphen_stripped",
+    "raw_sku": "ENGBRG620401",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-04",
+    "scenario": "vendor_prefix",
+    "raw_sku": "VND-ENG-BRG-6204-01",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-05",
+    "scenario": "supplier_sku_naming_catalog",
+    "raw_sku": "HSR-HEL-34",
+    "po_sku": "TRN-GER-HEL-34",
+    "catalog": {
+      "6204ZZ": "ENG-BRG-6204-01",
+      "FBD6204ZZ": "ENG-BRG-6204-01",
+      "HSRHEL34": "TRN-GER-HEL-34",
+      "FAST06M": "STD-BLT-M6-01"
+    },
+    "should_auto_resolve": true,
+    "expected_sku": "TRN-GER-HEL-34"
+  },
+  {
+    "id": "SKU-06",
+    "scenario": "catalog_only_no_po",
+    "raw_sku": "6204-ZZ",
+    "po_sku": null,
+    "catalog": {
+      "6204ZZ": "ENG-BRG-6204-01",
+      "FBD6204ZZ": "ENG-BRG-6204-01",
+      "HSRHEL34": "TRN-GER-HEL-34",
+      "FAST06M": "STD-BLT-M6-01"
+    },
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-07",
+    "scenario": "typo_single_char_jw",
+    "raw_sku": "FBD6204Z",
+    "po_sku": null,
+    "catalog": {
+      "6204ZZ": "ENG-BRG-6204-01",
+      "FBD6204ZZ": "ENG-BRG-6204-01",
+      "HSRHEL34": "TRN-GER-HEL-34",
+      "FAST06M": "STD-BLT-M6-01"
+    },
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-08",
+    "scenario": "typo_po_char_swap_non_digit",
+    "raw_sku": "ENG-BRG-6204-O1",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-BRG-6204-01"
+  },
+  {
+    "id": "SKU-09",
+    "scenario": "zero_pad_rev",
+    "raw_sku": "ENG-CRK-42CR-1",
+    "po_sku": "ENG-CRK-42CR-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-CRK-42CR-01"
+  },
+  {
+    "id": "SKU-10",
+    "scenario": "material_token_alias",
+    "raw_sku": "ENGCRK42CRMO",
+    "po_sku": "ENG-CRK-42CR-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ENG-CRK-42CR-01"
+  },
+  {
+    "id": "SKU-11",
+    "scenario": "transposed_digits",
+    "raw_sku": "ENG-BRG-6240-01",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-12",
+    "scenario": "revision_mismatch",
+    "raw_sku": "ENG-CRK-42CR-02",
+    "po_sku": "ENG-CRK-42CR-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-13",
+    "scenario": "dimension_conflict_po",
+    "raw_sku": "FAST-12-M",
+    "po_sku": "FAST-06-M",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-14",
+    "scenario": "dimension_conflict_catalog",
+    "raw_sku": "FAST-12-M",
+    "po_sku": null,
+    "catalog": {
+      "6204ZZ": "ENG-BRG-6204-01",
+      "FBD6204ZZ": "ENG-BRG-6204-01",
+      "HSRHEL34": "TRN-GER-HEL-34",
+      "FAST06M": "STD-BLT-M6-01"
+    },
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-15",
+    "scenario": "unknown_no_po",
+    "raw_sku": "TOTALLY-UNKNOWN-999",
+    "po_sku": null,
+    "catalog": {
+      "6204ZZ": "ENG-BRG-6204-01",
+      "FBD6204ZZ": "ENG-BRG-6204-01",
+      "HSRHEL34": "TRN-GER-HEL-34",
+      "FAST06M": "STD-BLT-M6-01"
+    },
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-16",
+    "scenario": "sku_mismatch_different_part_same_prefix",
+    "raw_sku": "ENG-GASKET-ALUM",
+    "po_sku": "ENG-CRK-5140-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-17",
+    "scenario": "sku_mismatch_different_part_no_digits",
+    "raw_sku": "TRN-SEAL-VITON",
+    "po_sku": "TRN-SHF-SPL-08",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-18",
+    "scenario": "blank_sku",
+    "raw_sku": "",
+    "po_sku": "ENG-BRG-6204-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-19",
+    "scenario": "po_catalog_contradiction",
+    "raw_sku": "6204ZZ",
+    "po_sku": "AXL-HUB-DUC-14",
+    "catalog": {
+      "6204ZZ": "ENG-BRG-6204-01",
+      "FBD6204ZZ": "ENG-BRG-6204-01",
+      "HSRHEL34": "TRN-GER-HEL-34",
+      "FAST06M": "STD-BLT-M6-01"
+    },
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-20",
+    "scenario": "transposed_vs_catalog",
+    "raw_sku": "FBD6420ZZ",
+    "po_sku": null,
+    "catalog": {
+      "FBD6204ZZ": "ENG-BRG-6204-01"
+    },
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-SEED-POS-01",
+    "scenario": "seeded_vendor_prefix_hyphen",
+    "raw_sku": "VND-HYDVLV597701",
+    "po_sku": "HYD-VLV-5977-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "HYD-VLV-5977-01"
+  },
+  {
+    "id": "SKU-SEED-NEG-01",
+    "scenario": "seeded_wrong_component_same_family",
+    "raw_sku": "HYD-CAL-CUSTOM-XB",
+    "po_sku": "HYD-VLV-5977-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-SEED-POS-02",
+    "scenario": "seeded_vendor_prefix_hyphen",
+    "raw_sku": "VND-BRKCAL538501",
+    "po_sku": "BRK-CAL-5385-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "BRK-CAL-5385-01"
+  },
+  {
+    "id": "SKU-SEED-NEG-02",
+    "scenario": "seeded_wrong_component_same_family",
+    "raw_sku": "BRK-SNS-CUSTOM-XB",
+    "po_sku": "BRK-CAL-5385-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-SEED-POS-03",
+    "scenario": "seeded_vendor_prefix_hyphen",
+    "raw_sku": "SUPX-ELCSNS337501",
+    "po_sku": "ELC-SNS-3375-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "ELC-SNS-3375-01"
+  },
+  {
+    "id": "SKU-SEED-NEG-03",
+    "scenario": "seeded_wrong_component_same_family",
+    "raw_sku": "ELC-RTR-CUSTOM-XB",
+    "po_sku": "ELC-SNS-3375-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-SEED-POS-04",
+    "scenario": "seeded_vendor_prefix_hyphen",
+    "raw_sku": "SUPX-PMPRTR555901",
+    "po_sku": "PMP-RTR-5559-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "PMP-RTR-5559-01"
+  },
+  {
+    "id": "SKU-SEED-NEG-04",
+    "scenario": "seeded_wrong_component_same_family",
+    "raw_sku": "PMP-VLV-CUSTOM-XB",
+    "po_sku": "PMP-RTR-5559-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-SEED-POS-05",
+    "scenario": "seeded_vendor_prefix_hyphen",
+    "raw_sku": "MFG-HYDVLV285401",
+    "po_sku": "HYD-VLV-2854-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "HYD-VLV-2854-01"
+  },
+  {
+    "id": "SKU-SEED-NEG-05",
+    "scenario": "seeded_wrong_component_same_family",
+    "raw_sku": "HYD-CAL-CUSTOM-XB",
+    "po_sku": "HYD-VLV-2854-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  },
+  {
+    "id": "SKU-SEED-POS-06",
+    "scenario": "seeded_vendor_prefix_hyphen",
+    "raw_sku": "MFG-BRKCAL389701",
+    "po_sku": "BRK-CAL-3897-01",
+    "catalog": {},
+    "should_auto_resolve": true,
+    "expected_sku": "BRK-CAL-3897-01"
+  },
+  {
+    "id": "SKU-SEED-NEG-06",
+    "scenario": "seeded_wrong_component_same_family",
+    "raw_sku": "BRK-SNS-CUSTOM-XB",
+    "po_sku": "BRK-CAL-3897-01",
+    "catalog": {},
+    "should_auto_resolve": false,
+    "expected_sku": null
+  }
+]

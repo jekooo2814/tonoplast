@@ -1,0 +1,128 @@
+[
+  {
+    "id": "NUM-01",
+    "raw": "1250.5",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "Standard US float"
+  },
+  {
+    "id": "NUM-02",
+    "raw": "1,250.50",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "US thousand comma + dot decimal"
+  },
+  {
+    "id": "NUM-03",
+    "raw": "1,250",
+    "expected": 1250.0,
+    "valid": true,
+    "note": "US thousand comma integer"
+  },
+  {
+    "id": "NUM-04",
+    "raw": "12,5",
+    "expected": 12.5,
+    "valid": true,
+    "note": "EU comma decimal 1 digit"
+  },
+  {
+    "id": "NUM-05",
+    "raw": "125,75",
+    "expected": 125.75,
+    "valid": true,
+    "note": "EU comma decimal 2 digits"
+  },
+  {
+    "id": "NUM-06",
+    "raw": "0,125",
+    "expected": 0.125,
+    "valid": true,
+    "note": "EU comma decimal leading zero"
+  },
+  {
+    "id": "NUM-07",
+    "raw": "1.250,50",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "EU dot thousand + comma decimal"
+  },
+  {
+    "id": "NUM-08",
+    "raw": "1.250.000,75",
+    "expected": 1250000.75,
+    "valid": true,
+    "note": "Multi-dot EU thousands + comma decimal"
+  },
+  {
+    "id": "NUM-09",
+    "raw": "1.250.000",
+    "expected": 1250000.0,
+    "valid": true,
+    "note": "Multi-dot EU integer thousands"
+  },
+  {
+    "id": "NUM-10",
+    "raw": "1,25,000.50",
+    "expected": 125000.5,
+    "valid": true,
+    "note": "Indian lakh/crore grouping"
+  },
+  {
+    "id": "NUM-11",
+    "raw": "1 250,50",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "ISO/FR space thousands + comma decimal"
+  },
+  {
+    "id": "NUM-12",
+    "raw": "1'250.50",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "Swiss apostrophe thousands"
+  },
+  {
+    "id": "NUM-13",
+    "raw": "$1,250.50",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "USD currency prefix"
+  },
+  {
+    "id": "NUM-14",
+    "raw": "EUR 1.250,50",
+    "expected": 1250.5,
+    "valid": true,
+    "note": "ISO currency code + EU format"
+  },
+  {
+    "id": "NUM-15",
+    "raw": "-50.25",
+    "expected": -50.25,
+    "valid": true,
+    "note": "Negative numeric value preserved in ingestion parsing"
+  },
+  {
+    "id": "NUM-16",
+    "raw": "N/A",
+    "expected": null,
+    "valid": false,
+    "note": "Invalid non-numeric string"
+  },
+  {
+    "id": "NUM-17",
+    "raw": "#REF!",
+    "expected": null,
+    "valid": false,
+    "note": "Excel formula error string"
+  },
+  {
+    "id": "NUM-18",
+    "raw": "",
+    "expected": null,
+    "valid": false,
+    "note": "Blank numeric string"
+  }
+]

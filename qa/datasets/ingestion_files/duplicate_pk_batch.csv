@@ -1,0 +1,4 @@
+asn_line_id,asn_number,po_number_ref,raw_supplier_sku,raw_shipped_qty,raw_shipped_uom,raw_shipment_date,raw_eta_date
+DUP-PK-1,ASN-900,PO-CH-01,PART-BRG-100,10,EA,2026-10-10,2026-11-10
+DUP-PK-1,ASN-900,PO-CH-01,PART-BRG-100,10,EA,2026-10-10,2026-11-10
+DUP-PK-2,ASN-901,PO-CH-03,PART-SHF-300,5,EA,2026-10-10,2026-11-10

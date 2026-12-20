@@ -1,0 +1,3 @@
+bom_id,parent_part_num,component_part_num,qty_per_assembly,scrap_allowance_pct,bom_level,assembly_station_code
+BOM-CH-01,FG-ENG-900,PART-BRG-100,2.0,0.0,1,STN-01
+BOM-CH-02,FG-ENG-900,PART-CRK-5140-01,1.0,0.0,1,STN-01

@@ -1,0 +1,2 @@
+schedule_id,assembly_line_id,assembly_line_name,parent_part_num,scheduled_start_ts,scheduled_end_ts,planned_output_units,finished_unit_value,downtime_burn_rate_hr,schedule_status
+SCH-CH-01,LINE-A,Main Line,FG-ENG-900,2026-10-12 08:00:00,2026-10-14 08:00:00,200.0,9500.0,15000.0,SCHEDULED

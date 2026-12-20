@@ -1,0 +1,4 @@
+supplier_id,supplier_name,tier_level,industrial_cluster,state_code,integration_channel,default_date_format,historical_otd_rate,avg_lead_time_drift_days
+SUP-CH-01,Alpha Forge Works,TIER_2,Pune,MH,CSV,DD/MM/YYYY,0.88,1.5
+SUP-CH-02,EuroGasket GmbH,TIER_2,Stuttgart,DE,XLSX,DD/MM/YYYY,0.91,2.0
+SUP-CH-03,Midwest Precision Inc,TIER_1,Detroit,MI,EDI,MM/DD/YYYY,0.96,0.5

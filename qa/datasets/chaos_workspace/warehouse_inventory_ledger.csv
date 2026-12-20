@@ -1,0 +1,4 @@
+ledger_id,facility_code,storage_bin_id,internal_part_num,erp_system_on_hand_qty,wms_physical_counted_qty,allocated_to_prod_qty,quality_hold_qty,last_cycle_count_ts
+LED-01,FAC-01,BIN-A1,PART-BRG-100,500.0,400.0,150.0,50.0,2026-10-12 06:00:00
+LED-02,FAC-01,BIN-A2,PART-GSK-200,10.0,-10.0,20.0,5.0,2026-10-12 06:00:00
+LED-03,FAC-01,BIN-B1,PART-CRK-5140-01,10.0,10.0,0.0,0.0,2026-10-12 06:00:00

@@ -1,0 +1,6 @@
+internal_part_num,part_description,part_category,base_uom,standard_pack_size_ea,unit_weight_kg,standard_cost,safety_stock_qty,planned_lead_time_days,criticality_class
+PART-BRG-100,Deep Groove Bearing,Bearings,EA,100.0,0.25,120.0,50.0,7.0,CRITICAL
+PART-GSK-200,MLS Cylinder Gasket,Seals,EA,50.0,0.1,80.0,20.0,5.0,STANDARD
+PART-SHF-300,Precision Drive Shaft,Drivetrain,EA,10.0,2.5,450.0,10.0,10.0,CRITICAL
+PART-CRK-5140-01,Forged Crankshaft 5140,Engine,EA,4.0,12.0,1800.0,5.0,14.0,CRITICAL
+FG-ENG-900,Complete Engine Unit,Finished,EA,1.0,85.0,9500.0,2.0,5.0,CRITICAL

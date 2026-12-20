@@ -1,0 +1,88 @@
+{
+  "seed": 20261220,
+  "true_atp": {
+    "LED-01": {
+      "true_pickable_atp_qty": 200.0,
+      "phantom_inventory_qty": 100.0
+    },
+    "LED-02": {
+      "true_pickable_atp_qty": 0.0,
+      "phantom_inventory_qty": 20.0
+    }
+  },
+  "asn_expectations": {
+    "ASN-CH-01": {
+      "harmonized_shipped_qty": 12.5,
+      "harmonized_eta_date": "2026-11-10",
+      "expected_discrepancy": true,
+      "disallowed_verdicts": [
+        "CLEAN_MATCH",
+        "HARMONIZED_BUFFER_RESTORED"
+      ]
+    },
+    "ASN-CH-02": {
+      "description": "Conflicting catalog mappings for SUP-CH-02 DUAL-SKU-99 must NOT auto-pick arbitrarily",
+      "expected_discrepancy": true,
+      "must_require_sku_review": true
+    },
+    "ASN-CH-03": {
+      "expected_resolved_part": "PART-SHF-300",
+      "expected_method": "VENDOR_CATALOG_ALIAS",
+      "expected_discrepancy": false
+    },
+    "ASN-CH-04": {
+      "description": "Catalog maps ALIAS-GSK-200 to PART-GSK-200 while PO ordered PART-BRG-100",
+      "expected_discrepancy": true,
+      "must_require_sku_review": true
+    },
+    "ASN-CH-05": {
+      "harmonized_shipped_qty": 0.0,
+      "expected_discrepancy": true
+    },
+    "ASN-CH-07": {
+      "harmonized_shipped_qty": 0.0,
+      "expected_verdict": "DUPLICATE_PAYLOAD_SUPPRESSED",
+      "expected_discrepancy": true
+    },
+    "ASN-CH-08": {
+      "expected_verdict": "UNMATCHED_PO",
+      "expected_discrepancy": true
+    },
+    "ASN-CH-09": {
+      "description": "Unrelated PART-GASKET-ALUM vs PO PART-CRK-5140-01 must NOT auto-resolve",
+      "expected_discrepancy": true,
+      "must_require_sku_review": true
+    }
+  },
+  "ap_expectations": {
+    "INV-CH-01": {
+      "expected_verdict": "CLEAN_3WAY_MATCH",
+      "expected_disputed_cash": 0.0,
+      "expected_discrepancy": false
+    },
+    "INV-CH-02B": {
+      "expected_verdict": "DUPLICATE_INVOICE",
+      "expected_approved_payable": 0.0,
+      "expected_discrepancy": true
+    },
+    "INV-CH-03": {
+      "description": "Negative billed quantity/amount must NOT silently pass as CLEAN_3WAY_MATCH",
+      "expected_discrepancy": true,
+      "disallowed_verdicts": [
+        "CLEAN_3WAY_MATCH"
+      ]
+    },
+    "INV-CH-04": {
+      "expected_verdict": "UNMATCHED_PO",
+      "expected_approved_payable": 0.0,
+      "expected_discrepancy": true
+    },
+    "INV-CH-05": {
+      "description": "Invoice SKU ALIAS-GSK-200 resolves to PART-GSK-200 contradicting PO PART-BRG-100",
+      "expected_discrepancy": true,
+      "disallowed_verdicts": [
+        "CLEAN_3WAY_MATCH"
+      ]
+    }
+  }
+}
