@@ -30,6 +30,16 @@ const AP_LABELS: Record<string, { label: string; badge: string; hint: string }> 
     badge: 'bg-warning-soft text-warning border-warning/30',
     hint: 'GRN received quantity is lower than ordered PO quantity.',
   },
+  SKU_MISMATCH: {
+    label: 'SKU Mismatch vs PO',
+    badge: 'bg-danger-soft text-danger border-danger/30',
+    hint: 'Invoice SKU resolves to a different part number than the referenced Purchase Order line.',
+  },
+  INVALID_NEGATIVE_INVOICE: {
+    label: 'Invalid Negative Invoice',
+    badge: 'bg-danger-soft text-danger border-danger/30',
+    hint: 'Invoice contains a negative quantity, unit rate, or line amount and is blocked from payment.',
+  },
   CLEAN_3WAY_MATCH: {
     label: 'Clean 3-Way Match',
     badge: 'bg-sage-soft text-forest border-forest/30',
@@ -229,17 +239,18 @@ export function ApReconciliationTab({
           </div>
 
           <div className="relative">
-            <Search className="h-3 w-3 text-moss absolute left-2 top-2" />
+            <Search className="h-3 w-3 text-moss absolute left-2 top-2" aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="search"
+              aria-label="Search invoice, PO, or SKU"
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
                 setSelectedIdx(0);
               }}
               placeholder="Invoice, PO, SKU... (/)"
-              className="h-7 w-44 rounded-sm border border-border bg-ivory pl-6 pr-2 text-[11px] text-ink focus:outline-none focus:border-forest"
+              className="h-7 w-44 rounded-sm border border-border bg-ivory pl-6 pr-2 text-[11px] text-ink focus:border-forest"
             />
           </div>
 
@@ -265,21 +276,21 @@ export function ApReconciliationTab({
       </div>
 
       {/* Master-Detail Split View */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Dense AP Discrepancy Grid */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <div className="flex-1 overflow-auto wb-scroll">
             <table className="w-full border-collapse text-left text-[11.5px]">
               <thead className="sticky top-0 z-10 bg-surface-muted border-b border-border text-[10.5px] uppercase tracking-wider text-moss">
                 <tr>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Invoice</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Verdict</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">PO Ref</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Part Num</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Billed / GRN</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Rate / PO</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Blocked Cash</th>
-                  <th className="px-2.5 py-1.5 text-right font-semibold">Payable</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Invoice</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Verdict</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">PO Ref</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Part Num</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Billed / GRN</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Rate / PO</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Blocked Cash</th>
+                  <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">Payable</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-light">
@@ -295,9 +306,18 @@ export function ApReconciliationTab({
                   return (
                     <tr
                       key={idx}
+                      tabIndex={0}
+                      aria-selected={selected}
                       onClick={() => {
                         setSelectedIdx(idx);
                         setInspectorOpen(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setSelectedIdx(idx);
+                          setInspectorOpen(true);
+                        }
                       }}
                       className={`cursor-pointer ${
                         selected ? 'bg-sage-soft/75' : idx % 2 === 1 ? 'bg-ivory/50 hover:bg-sage-soft/30' : 'hover:bg-sage-soft/30'
@@ -344,7 +364,7 @@ export function ApReconciliationTab({
 
         {/* Right 3-Way Detail Match Inspector (Oracle Retail Invoice Matching style) */}
         {inspectorOpen && activeRow && (
-          <aside className="flex w-[300px] sm:w-[320px] shrink-0 border-l border-border bg-ivory flex-col overflow-hidden">
+          <aside className="flex w-full lg:w-[320px] max-h-[48%] lg:max-h-none shrink-0 border-t lg:border-t-0 lg:border-l border-border bg-ivory flex-col overflow-hidden">
             <div className="h-9 px-2.5 border-b border-border bg-surface flex items-center justify-between gap-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-moss">3-Way</span>
@@ -353,6 +373,7 @@ export function ApReconciliationTab({
                 </span>
                 <button
                   type="button"
+                  aria-label="Copy Invoice Number"
                   onClick={() => {
                     void navigator.clipboard?.writeText(String(activeRow.invoice_number || ''));
                     setCopiedInv(true);
@@ -367,6 +388,7 @@ export function ApReconciliationTab({
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
+                  aria-label="Previous invoice row"
                   onClick={() => stepRow(-1)}
                   className="p-1 rounded-xs text-moss hover:text-ink hover:bg-surface-muted"
                   title="Previous row (k / ↑)"
@@ -375,6 +397,7 @@ export function ApReconciliationTab({
                 </button>
                 <button
                   type="button"
+                  aria-label="Next invoice row"
                   onClick={() => stepRow(1)}
                   className="p-1 rounded-xs text-moss hover:text-ink hover:bg-surface-muted"
                   title="Next row (j / ↓)"
@@ -383,6 +406,7 @@ export function ApReconciliationTab({
                 </button>
                 <button
                   type="button"
+                  aria-label="Close Inspector"
                   onClick={() => setInspectorOpen(false)}
                   className="p-1 rounded-xs text-moss hover:text-ink hover:bg-surface-muted"
                   title="Close Inspector (Esc)"
@@ -407,10 +431,10 @@ export function ApReconciliationTab({
                 <table className="w-full text-[11px] border-collapse">
                   <thead className="bg-ivory border-b border-border-light text-[10px] uppercase text-moss">
                     <tr>
-                      <th className="px-2 py-1 text-left">Metric</th>
-                      <th className="px-2 py-1 text-right">Invoice</th>
-                      <th className="px-2 py-1 text-right">PO / GRN</th>
-                      <th className="px-2 py-1 text-right">Variance</th>
+                      <th scope="col" className="px-2 py-1 text-left">Metric</th>
+                      <th scope="col" className="px-2 py-1 text-right">Invoice</th>
+                      <th scope="col" className="px-2 py-1 text-right">PO / GRN</th>
+                      <th scope="col" className="px-2 py-1 text-right">Variance</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-light font-mono tabular-nums">

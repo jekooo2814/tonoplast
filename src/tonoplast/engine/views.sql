@@ -67,7 +67,10 @@ asn_prep AS (
         s.supplier_name,
         s.tier_level,
         s.default_date_format,
-        MIN(xref.internal_part_num) AS catalog_part_num
+        COUNT(DISTINCT CASE WHEN xref.supplier_id = d.supplier_id THEN UPPER(TRIM(xref.internal_part_num)) END) AS sup_xref_cnt,
+        MIN(CASE WHEN xref.supplier_id = d.supplier_id THEN UPPER(TRIM(xref.internal_part_num)) END) AS sup_xref_part,
+        COUNT(DISTINCT CASE WHEN xref.supplier_id = 'GLOBAL' THEN UPPER(TRIM(xref.internal_part_num)) END) AS global_xref_cnt,
+        MIN(CASE WHEN xref.supplier_id = 'GLOBAL' THEN UPPER(TRIM(xref.internal_part_num)) END) AS global_xref_part
     FROM deduplicated_asn d
     LEFT JOIN (
         SELECT DISTINCT po_number
@@ -90,6 +93,19 @@ asn_prep AS (
         d.legacy_etl_status, d.anomaly_type, d.ingested_at, d.transmission_seq,
         po_chk.po_number, p.internal_part_num, p.ordered_qty, p.ordered_uom,
         s.supplier_name, s.tier_level, s.default_date_format
+),
+asn_catalog_scoped AS (
+    SELECT
+        a.*,
+        (a.sup_xref_cnt > 1 OR (a.sup_xref_cnt = 0 AND a.global_xref_cnt > 1)) AS catalog_conflict,
+        CASE
+            WHEN a.sup_xref_cnt > 1 THEN NULL
+            WHEN a.sup_xref_cnt = 1 THEN a.sup_xref_part
+            WHEN a.global_xref_cnt > 1 THEN NULL
+            WHEN a.global_xref_cnt = 1 THEN a.global_xref_part
+            ELSE NULL
+        END AS catalog_part_num
+    FROM asn_prep a
 ),
 sku_fast_path AS (
     SELECT
@@ -118,21 +134,31 @@ sku_fast_path AS (
         a.tier_level,
         a.default_date_format,
         CASE
+            WHEN a.catalog_conflict THEN a.raw_supplier_sku
             WHEN a.catalog_part_num IS NOT NULL THEN a.catalog_part_num
             ELSE a.po_part_num
         END AS resolved_part_num,
         CASE
+            WHEN a.catalog_conflict THEN 'CATALOG_CONFLICT_SUSPECTED'
+            WHEN a.catalog_part_num IS NOT NULL
+             AND a.po_part_num IS NOT NULL
+             AND UPPER(TRIM(a.catalog_part_num)) != UPPER(TRIM(a.po_part_num)) THEN 'CATALOG_PO_MISMATCH_SUSPECTED'
             WHEN a.catalog_part_num IS NOT NULL THEN 'VENDOR_CATALOG_ALIAS'
             WHEN UPPER(TRIM(a.raw_supplier_sku)) = UPPER(TRIM(a.po_part_num)) THEN 'EXACT_MATCH'
             ELSE 'HYPHEN_NORMALIZED'
         END AS sku_match_method,
         CASE
+            WHEN a.catalog_conflict THEN 0.00
+            WHEN a.catalog_part_num IS NOT NULL
+             AND a.po_part_num IS NOT NULL
+             AND UPPER(TRIM(a.catalog_part_num)) != UPPER(TRIM(a.po_part_num)) THEN 0.50
             WHEN a.catalog_part_num IS NOT NULL THEN 0.95
             WHEN UPPER(TRIM(a.raw_supplier_sku)) = UPPER(TRIM(a.po_part_num)) THEN 1.00
             ELSE 0.98
         END AS sku_confidence
-    FROM asn_prep a
-    WHERE a.catalog_part_num IS NOT NULL
+    FROM asn_catalog_scoped a
+    WHERE a.catalog_conflict
+       OR a.catalog_part_num IS NOT NULL
        OR (a.po_part_num IS NOT NULL AND (
            UPPER(TRIM(a.raw_supplier_sku)) = UPPER(TRIM(a.po_part_num))
            OR REGEXP_REPLACE(UPPER(TRIM(a.raw_supplier_sku)), '[^A-Z0-9]', '', 'g')
@@ -143,8 +169,9 @@ sku_udf_input AS (
     SELECT
         a.*,
         udf_resolve_supplier_sku(a.raw_supplier_sku, a.po_part_num, NULL) AS sku_res
-    FROM asn_prep a
-    WHERE a.catalog_part_num IS NULL
+    FROM asn_catalog_scoped a
+    WHERE NOT a.catalog_conflict
+      AND a.catalog_part_num IS NULL
       AND (
           a.po_part_num IS NULL
           OR (
@@ -212,6 +239,11 @@ SELECT
     CASE
         WHEN sr.transmission_seq > 1 THEN 0.0
         WHEN ov.normalized_qty IS NOT NULL THEN ov.normalized_qty
+        WHEN COALESCE(sr.raw_shipped_qty, 0.0) < 0.0 THEN 0.0
+        WHEN UPPER(TRIM(COALESCE(sr.raw_shipped_uom, ''))) = UPPER(TRIM(COALESCE(im.base_uom, sr.po_ordered_uom, sr.raw_shipped_uom, 'EA')))
+             AND UPPER(TRIM(COALESCE(sr.raw_shipped_uom, ''))) != ''
+             AND NOT regexp_matches(UPPER(TRIM(COALESCE(sr.raw_shipped_uom, ''))), '\d')
+        THEN ROUND(sr.raw_shipped_qty, 2)
         ELSE udf_normalize_uom(
             sr.raw_shipped_qty,
             sr.raw_shipped_uom,
@@ -228,7 +260,12 @@ SELECT
     sr.raw_eta_date,
     COALESCE(
         ov.normalized_eta_date,
-        udf_parse_asn_date(sr.raw_eta_date, COALESCE(sr.default_date_format, 'YYYY-MM-DD'))
+        CASE
+            WHEN sr.raw_eta_date IS NULL OR TRIM(sr.raw_eta_date) = '' THEN NULL
+            WHEN regexp_matches(TRIM(sr.raw_eta_date), '^\d{4}-\d{2}-\d{2}$')
+                THEN TRY_CAST(TRIM(sr.raw_eta_date) AS DATE)
+            ELSE udf_parse_asn_date(sr.raw_eta_date, COALESCE(sr.default_date_format, 'YYYY-MM-DD'))
+        END
     ) AS harmonized_eta_date,
     sr.carrier_name,
     sr.vehicle_lorry_no,
@@ -322,6 +359,7 @@ asn_line_agg AS (
         COUNT(asn_line_id) AS asn_shipment_count
     FROM tonoplast.vw_asn_harmonized_lineage
     WHERE po_exists = TRUE
+      AND COALESCE(legacy_etl_status, '') != 'HISTORICAL_ARCHIVE'
     GROUP BY
         po_number_ref,
         resolved_part_num,
@@ -548,7 +586,14 @@ triage_base AS (
       AND (
           a.legacy_etl_status IN ('QUARANTINED', 'PENDING_RECON')
           OR po.po_number IS NULL
-          OR a.sku_match_method IN ('UNRESOLVED', 'REVISION_MISMATCH_SUSPECTED', 'NUMERIC_TRANSPOSITION_SUSPECTED', 'FUZZY_MATCH_REVIEW_BAND')
+          OR a.sku_match_method IN (
+              'UNRESOLVED',
+              'REVISION_MISMATCH_SUSPECTED',
+              'NUMERIC_TRANSPOSITION_SUSPECTED',
+              'FUZZY_MATCH_REVIEW_BAND',
+              'CATALOG_CONFLICT_SUSPECTED',
+              'CATALOG_PO_MISMATCH_SUSPECTED'
+          )
           OR a.harmonized_eta_date IS NULL
           OR a.transmission_seq > 1
       )
@@ -558,7 +603,13 @@ SELECT
     CASE
         WHEN tb.transmission_seq > 1 THEN 'DUPLICATE_PAYLOAD_SUPPRESSED'
         WHEN NOT tb.po_matched THEN 'UNMATCHED_PO'
-        WHEN tb.sku_match_method IN ('UNRESOLVED', 'REVISION_MISMATCH_SUSPECTED', 'NUMERIC_TRANSPOSITION_SUSPECTED') THEN 'SKU_REVIEW_REQUIRED'
+        WHEN tb.sku_match_method IN (
+            'UNRESOLVED',
+            'REVISION_MISMATCH_SUSPECTED',
+            'NUMERIC_TRANSPOSITION_SUSPECTED',
+            'CATALOG_CONFLICT_SUSPECTED',
+            'CATALOG_PO_MISMATCH_SUSPECTED'
+        ) THEN 'SKU_REVIEW_REQUIRED'
         WHEN tb.harmonized_eta_date IS NULL THEN 'INVALID_OR_MISSING_ETA'
         WHEN tb.true_net_deficit_qty > 0 THEN 'CRITICAL_SHORT_SHIPMENT_EXPOSED'
         WHEN tb.revenue_at_risk_legacy > 0 AND tb.true_net_deficit_qty = 0 THEN 'FALSE_STARVATION_CLEARED_BY_UDF'
@@ -648,21 +699,51 @@ inv_prep AS (
         COALESCE(po.ordered_qty, 0.0) AS raw_po_ordered_qty,
         po.ordered_uom AS po_ordered_uom,
         COALESCE(po.unit_price, 0.0) AS raw_po_unit_price,
-        CASE
-            WHEN NULLIF(TRIM(COALESCE(inv.raw_supplier_sku, '')), '') IS NULL THEN po.internal_part_num
-            WHEN MIN(xref.internal_part_num) IS NOT NULL THEN MIN(xref.internal_part_num)
-            WHEN po.internal_part_num IS NOT NULL AND (
-                UPPER(TRIM(inv.raw_supplier_sku)) = UPPER(TRIM(po.internal_part_num))
-                OR REGEXP_REPLACE(UPPER(TRIM(inv.raw_supplier_sku)), '[^A-Z0-9]', '', 'g')
-                   = REGEXP_REPLACE(UPPER(TRIM(po.internal_part_num)), '[^A-Z0-9]', '', 'g')
-            ) THEN po.internal_part_num
-            ELSE udf_resolve_supplier_sku(inv.raw_supplier_sku, po.internal_part_num, NULL).resolved_part_num
-        END AS resolved_part_num,
+        COUNT(
+            DISTINCT CASE
+                WHEN xref.supplier_id = CASE
+                    WHEN UPPER(TRIM(COALESCE(inv.supplier_id, ''))) IN ('', 'UNSPECIFIED') THEN po.supplier_id
+                    ELSE TRIM(inv.supplier_id)
+                END
+                THEN UPPER(TRIM(xref.internal_part_num))
+            END
+        ) AS sup_xref_cnt,
+        MIN(
+            CASE
+                WHEN xref.supplier_id = CASE
+                    WHEN UPPER(TRIM(COALESCE(inv.supplier_id, ''))) IN ('', 'UNSPECIFIED') THEN po.supplier_id
+                    ELSE TRIM(inv.supplier_id)
+                END
+                THEN UPPER(TRIM(xref.internal_part_num))
+            END
+        ) AS sup_xref_part,
+        COUNT(
+            DISTINCT CASE
+                WHEN xref.supplier_id = 'GLOBAL' THEN UPPER(TRIM(xref.internal_part_num))
+            END
+        ) AS global_xref_cnt,
+        MIN(
+            CASE
+                WHEN xref.supplier_id = 'GLOBAL' THEN UPPER(TRIM(xref.internal_part_num))
+            END
+        ) AS global_xref_part,
+        (
+            COALESCE(inv.billed_qty, 0.0) < 0
+            OR COALESCE(inv.billed_unit_price, 0.0) < 0
+            OR COALESCE(inv.billed_line_amount, 0.0) < 0
+        ) AS has_negative_values,
         inv.billed_qty,
         inv.billed_uom,
         inv.billed_unit_price,
         ROUND(
             CASE
+                WHEN COALESCE(inv.billed_qty, 0.0) < 0
+                  OR COALESCE(inv.billed_unit_price, 0.0) < 0
+                  OR COALESCE(inv.billed_line_amount, 0.0) < 0
+                THEN CASE
+                    WHEN COALESCE(inv.billed_line_amount, 0.0) != 0 THEN inv.billed_line_amount
+                    ELSE COALESCE(inv.billed_qty, 0.0) * COALESCE(inv.billed_unit_price, 0.0)
+                END
                 WHEN COALESCE(inv.billed_line_amount, 0.0) > 0 THEN inv.billed_line_amount
                 ELSE COALESCE(inv.billed_qty, 0.0) * COALESCE(inv.billed_unit_price, 0.0)
             END,
@@ -708,42 +789,82 @@ inv_prep AS (
         exp.explicit_po_line_grn_qty, grn.harmonized_asn_received_qty, grn.matched_asn_numbers,
         grn.matched_asn_count, inv.invoice_status, inv.ingested_at
 ),
-inv_harmonized AS (
+inv_catalog_scoped AS (
     SELECT
         ip.*,
-        COALESCE(im.base_uom, ip.po_ordered_uom, ip.billed_uom, 'EA') AS canonical_uom,
+        (ip.sup_xref_cnt > 1 OR (ip.sup_xref_cnt = 0 AND ip.global_xref_cnt > 1)) AS catalog_conflict,
+        CASE
+            WHEN ip.sup_xref_cnt > 1 THEN NULL
+            WHEN ip.sup_xref_cnt = 1 THEN ip.sup_xref_part
+            WHEN ip.global_xref_cnt > 1 THEN NULL
+            WHEN ip.global_xref_cnt = 1 THEN ip.global_xref_part
+            ELSE NULL
+        END AS catalog_part_num
+    FROM inv_prep ip
+),
+inv_sku_resolved AS (
+    SELECT
+        ic.*,
+        CASE
+            WHEN NULLIF(TRIM(COALESCE(ic.raw_supplier_sku, '')), '') IS NULL THEN ic.po_part_num
+            WHEN ic.catalog_conflict THEN ic.raw_supplier_sku
+            WHEN ic.catalog_part_num IS NOT NULL THEN ic.catalog_part_num
+            WHEN ic.po_part_num IS NOT NULL AND (
+                UPPER(TRIM(ic.raw_supplier_sku)) = UPPER(TRIM(ic.po_part_num))
+                OR REGEXP_REPLACE(UPPER(TRIM(ic.raw_supplier_sku)), '[^A-Z0-9]', '', 'g')
+                   = REGEXP_REPLACE(UPPER(TRIM(ic.po_part_num)), '[^A-Z0-9]', '', 'g')
+            ) THEN ic.po_part_num
+            ELSE udf_resolve_supplier_sku(ic.raw_supplier_sku, ic.po_part_num, NULL).resolved_part_num
+        END AS resolved_part_num
+    FROM inv_catalog_scoped ic
+),
+inv_harmonized AS (
+    SELECT
+        ir.*,
+        (
+            ir.po_line_matched
+            AND NOT ir.has_negative_values
+            AND (
+                ir.catalog_conflict
+                OR (
+                    NULLIF(TRIM(COALESCE(ir.raw_supplier_sku, '')), '') IS NOT NULL
+                    AND UPPER(TRIM(COALESCE(ir.resolved_part_num, ''))) != UPPER(TRIM(COALESCE(ir.po_part_num, '')))
+                )
+            )
+        ) AS has_sku_mismatch,
+        COALESCE(im.base_uom, ir.po_ordered_uom, ir.billed_uom, 'EA') AS canonical_uom,
         im.part_description,
         udf_normalize_uom(
-            ip.billed_qty,
-            ip.billed_uom,
-            COALESCE(im.base_uom, ip.po_ordered_uom, ip.billed_uom, 'EA'),
+            ir.billed_qty,
+            ir.billed_uom,
+            COALESCE(im.base_uom, ir.po_ordered_uom, ir.billed_uom, 'EA'),
             COALESCE(im.standard_pack_size_ea, 1.0),
             COALESCE(im.unit_weight_kg, 1.0)
         ) AS harmonized_billed_qty,
         CASE
-            WHEN NOT ip.po_line_matched THEN 0.0
-            WHEN UPPER(TRIM(COALESCE(ip.po_ordered_uom, ''))) = UPPER(TRIM(COALESCE(im.base_uom, ip.po_ordered_uom, ip.billed_uom, 'EA')))
-            THEN ip.raw_po_ordered_qty
+            WHEN NOT ir.po_line_matched THEN 0.0
+            WHEN UPPER(TRIM(COALESCE(ir.po_ordered_uom, ''))) = UPPER(TRIM(COALESCE(im.base_uom, ir.po_ordered_uom, ir.billed_uom, 'EA')))
+            THEN ir.raw_po_ordered_qty
             ELSE udf_normalize_uom(
-                ip.raw_po_ordered_qty,
-                ip.po_ordered_uom,
-                COALESCE(im.base_uom, ip.po_ordered_uom, ip.billed_uom, 'EA'),
+                ir.raw_po_ordered_qty,
+                ir.po_ordered_uom,
+                COALESCE(im.base_uom, ir.po_ordered_uom, ir.billed_uom, 'EA'),
                 COALESCE(im.standard_pack_size_ea, 1.0),
                 COALESCE(im.unit_weight_kg, 1.0)
             )
         END AS po_ordered_qty,
         ROW_NUMBER() OVER (
             PARTITION BY
-                UPPER(TRIM(CAST(ip.supplier_id AS VARCHAR))),
-                UPPER(TRIM(CAST(ip.invoice_number AS VARCHAR))),
-                UPPER(TRIM(CAST(ip.po_number_ref AS VARCHAR))),
-                ip.po_line_number_ref,
-                ROUND(ip.effective_billed_line_amount, 2)
-            ORDER BY ip.ingested_at ASC, ip.invoice_line_id ASC
+                UPPER(TRIM(CAST(ir.supplier_id AS VARCHAR))),
+                UPPER(TRIM(CAST(ir.invoice_number AS VARCHAR))),
+                UPPER(TRIM(CAST(ir.po_number_ref AS VARCHAR))),
+                ir.po_line_number_ref,
+                ROUND(ir.effective_billed_line_amount, 2)
+            ORDER BY ir.ingested_at ASC, ir.invoice_line_id ASC
         ) AS dup_invoice_seq
-    FROM inv_prep ip
+    FROM inv_sku_resolved ir
     LEFT JOIN tonoplast.ITEM_MASTER im
-        ON ip.resolved_part_num = im.internal_part_num
+        ON ir.resolved_part_num = im.internal_part_num
 ),
 inv_scored AS (
     SELECT
@@ -757,6 +878,8 @@ inv_scored AS (
         ih.grn_number_ref,
         ih.po_exists,
         ih.po_line_matched,
+        ih.has_negative_values,
+        ih.has_sku_mismatch,
         ih.raw_supplier_sku,
         ih.resolved_part_num AS internal_part_num,
         ih.part_description,
@@ -788,9 +911,15 @@ inv_cumulative AS (
     SELECT
         s.*,
         CASE
-            WHEN s.has_duplicate_flag THEN 0.0
+            WHEN s.has_duplicate_flag OR s.has_negative_values OR s.has_sku_mismatch THEN 0.0
             ELSE COALESCE(
-                SUM(CASE WHEN NOT s.has_duplicate_flag THEN s.harmonized_billed_qty ELSE 0.0 END) OVER (
+                SUM(
+                    CASE
+                        WHEN NOT s.has_duplicate_flag AND NOT s.has_negative_values AND NOT s.has_sku_mismatch
+                        THEN s.harmonized_billed_qty
+                        ELSE 0.0
+                    END
+                ) OVER (
                     PARTITION BY UPPER(TRIM(CAST(s.po_number_ref AS VARCHAR))), s.po_line_number_ref
                     ORDER BY s.invoice_date ASC NULLS LAST, s.ingested_at ASC, s.invoice_line_id ASC
                     ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
@@ -804,11 +933,11 @@ inv_capacity AS (
     SELECT
         c.*,
         CASE
-            WHEN c.has_duplicate_flag OR NOT c.po_exists THEN 0.0
+            WHEN c.has_duplicate_flag OR c.has_negative_values OR c.has_sku_mismatch OR NOT c.po_line_matched THEN 0.0
             ELSE ROUND(GREATEST(0.0, c.effective_grn_received_qty - c.prior_billed_qty), 4)
         END AS remaining_grn_qty,
         CASE
-            WHEN c.has_duplicate_flag OR NOT c.po_exists THEN 0.0
+            WHEN c.has_duplicate_flag OR c.has_negative_values OR c.has_sku_mismatch OR NOT c.po_line_matched THEN 0.0
             ELSE ROUND(
                 LEAST(
                     c.harmonized_billed_qty,
@@ -823,23 +952,23 @@ inv_variances AS (
     SELECT
         s.*,
         CASE
-            WHEN s.has_duplicate_flag OR NOT s.po_exists THEN 0.0
+            WHEN s.has_duplicate_flag OR s.has_negative_values OR s.has_sku_mismatch OR NOT s.po_line_matched THEN 0.0
             ELSE ROUND(GREATEST(0.0, s.harmonized_billed_qty - s.remaining_grn_qty), 4)
         END AS excess_billed_qty,
         CASE
-            WHEN s.has_duplicate_flag OR NOT s.po_exists THEN 0.0
+            WHEN s.has_duplicate_flag OR s.has_negative_values OR s.has_sku_mismatch OR NOT s.po_line_matched THEN 0.0
             ELSE ROUND(GREATEST(0.0, s.harmonized_billed_qty - s.remaining_grn_qty) * s.effective_billed_unit_price, 2)
         END AS qty_overbill_amount,
         CASE
-            WHEN s.has_duplicate_flag OR NOT s.po_exists OR s.po_unit_price <= 0 THEN 0.0
+            WHEN s.has_duplicate_flag OR s.has_negative_values OR s.has_sku_mismatch OR NOT s.po_line_matched OR s.po_unit_price <= 0 THEN 0.0
             ELSE ROUND(GREATEST(0.0, s.effective_billed_unit_price - s.po_unit_price), 4)
         END AS rate_variance_per_unit,
         CASE
-            WHEN s.has_duplicate_flag OR NOT s.po_exists OR s.po_unit_price <= 0 THEN 0.0
+            WHEN s.has_duplicate_flag OR s.has_negative_values OR s.has_sku_mismatch OR NOT s.po_line_matched OR s.po_unit_price <= 0 THEN 0.0
             ELSE ROUND(s.covered_grn_qty * GREATEST(0.0, s.effective_billed_unit_price - s.po_unit_price), 2)
         END AS rate_overcharge_amount,
         CASE
-            WHEN s.po_exists AND s.po_ordered_qty > 0 THEN ROUND(GREATEST(0.0, s.po_ordered_qty - s.effective_grn_received_qty), 4)
+            WHEN s.po_line_matched AND s.po_ordered_qty > 0 THEN ROUND(GREATEST(0.0, s.po_ordered_qty - s.effective_grn_received_qty), 4)
             ELSE 0.0
         END AS short_delivery_qty
     FROM inv_capacity s
@@ -850,24 +979,25 @@ SELECT
     (v.qty_overbill_amount > 0.01) AS has_qty_overbill,
     (v.short_delivery_qty > 0.01) AS has_short_delivery,
     CASE
-        WHEN v.has_duplicate_flag OR NOT v.po_exists THEN v.billed_line_amount
+        WHEN v.has_negative_values THEN ROUND(ABS(v.billed_line_amount), 2)
+        WHEN v.has_duplicate_flag OR v.has_sku_mismatch OR NOT v.po_line_matched THEN v.billed_line_amount
         ELSE ROUND(v.qty_overbill_amount + v.rate_overcharge_amount, 2)
     END AS disputed_cash_amount,
-    ROUND(
-        GREATEST(
-            0.0,
-            v.billed_line_amount - (
-                CASE
-                    WHEN v.has_duplicate_flag OR NOT v.po_exists THEN v.billed_line_amount
-                    ELSE ROUND(v.qty_overbill_amount + v.rate_overcharge_amount, 2)
-                END
-            )
-        ),
-        2
-    ) AS approved_payable_amount,
+    CASE
+        WHEN v.has_negative_values OR v.has_duplicate_flag OR v.has_sku_mismatch OR NOT v.po_line_matched THEN 0.0
+        ELSE ROUND(
+            GREATEST(
+                0.0,
+                v.billed_line_amount - ROUND(v.qty_overbill_amount + v.rate_overcharge_amount, 2)
+            ),
+            2
+        )
+    END AS approved_payable_amount,
     CASE
         WHEN v.has_duplicate_flag THEN 'DUPLICATE_INVOICE'
-        WHEN NOT v.po_exists THEN 'UNMATCHED_PO'
+        WHEN v.has_negative_values THEN 'INVALID_NEGATIVE_INVOICE'
+        WHEN NOT v.po_line_matched THEN 'UNMATCHED_PO'
+        WHEN v.has_sku_mismatch THEN 'SKU_MISMATCH'
         WHEN v.rate_overcharge_amount > 0.01 THEN 'RATE_ABOVE_PO'
         WHEN v.qty_overbill_amount > 0.01 THEN 'INVOICE_EXCEEDS_GRN'
         WHEN v.short_delivery_qty > 0.01 THEN 'SHORT_DELIVERY_VARIANCE'

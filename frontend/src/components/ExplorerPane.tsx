@@ -116,6 +116,14 @@ export function ExplorerPane({
                 return (
                   <div
                     key={v.name}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectView(v.viewId);
+                      }
+                    }}
                     className={`group px-2.5 py-1 flex items-center justify-between gap-1 cursor-pointer ${
                       isActive ? 'bg-sage-soft text-canopy font-semibold' : 'hover:bg-ivory text-ink'
                     }`}
@@ -131,12 +139,13 @@ export function ExplorerPane({
                       <span className="font-mono text-[10px] text-moss tabular-nums">{v.count}</span>
                       <button
                         type="button"
+                        aria-label={`Query ${v.name} in SQL Console`}
                         onClick={(e) => {
                           e.stopPropagation();
                           onInspectSql(`SELECT * FROM ${schemaName}.${v.name} LIMIT 100`);
                         }}
                         title={`Query ${v.name} in SQL Console`}
-                        className="opacity-0 group-hover:opacity-100 p-0.5 rounded-xs hover:bg-border-light text-forest"
+                        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100 p-0.5 rounded-xs hover:bg-border-light text-forest"
                       >
                         <Play className="h-2.5 w-2.5" />
                       </button>
@@ -165,10 +174,11 @@ export function ExplorerPane({
             <div className="p-1.5 space-y-1">
               <input
                 type="search"
+                aria-label="Filter database tables"
                 value={tableFilter}
                 onChange={(e) => setTableFilter(e.target.value)}
                 placeholder="Filter tables..."
-                className="w-full h-6 px-2 rounded-sm border border-border bg-ivory text-[11px] text-ink placeholder:text-moss focus:outline-none focus:border-forest"
+                className="w-full h-6 px-2 rounded-sm border border-border bg-ivory text-[11px] text-ink placeholder:text-moss focus:border-forest"
               />
               <div className="space-y-2 pt-0.5">
                 {[
@@ -178,7 +188,7 @@ export function ExplorerPane({
                   .filter((grp) => grp.list.length > 0)
                   .map((grp) => (
                     <div key={grp.groupTitle} className="space-y-0.5">
-                      <div className="px-1.5 text-[9.5px] font-bold uppercase tracking-wider text-moss/80">
+                      <div className="px-1.5 text-[9.5px] font-bold uppercase tracking-wider text-moss">
                         {grp.groupTitle}
                       </div>
                       {grp.list.map((tbl) => {
@@ -213,9 +223,10 @@ export function ExplorerPane({
                               </span>
                               <button
                                 type="button"
+                                aria-label={`Import CSV or XLSX into ${tbl.table_name}`}
                                 onClick={() => onImportTable(tbl.table_name)}
                                 title={`Import CSV/XLSX into ${tbl.table_name}`}
-                                className="opacity-65 group-hover:opacity-100 p-0.5 rounded-xs hover:bg-sage-soft text-forest"
+                                className="opacity-75 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded-xs hover:bg-sage-soft text-forest"
                               >
                                 <Upload className="h-2.5 w-2.5" />
                               </button>

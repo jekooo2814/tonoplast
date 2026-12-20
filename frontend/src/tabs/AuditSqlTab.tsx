@@ -104,6 +104,7 @@ export function AuditSqlTab({ summary, externalSql }: AuditSqlTabProps) {
         {subTab === 'sql' && (
           <div className="flex items-center gap-1.5">
             <select
+              aria-label="Select SQL query preset"
               onChange={(e) => {
                 const chosen = presets[e.target.value];
                 if (chosen) {
@@ -148,6 +149,7 @@ export function AuditSqlTab({ summary, externalSql }: AuditSqlTabProps) {
           {/* Top SQL Editor Pane (DuckDB UI notebook style) */}
           <div className="shrink-0 border-b border-border bg-ivory p-2.5 space-y-1.5">
             <textarea
+              aria-label="Read-only DuckDB SQL query editor"
               value={sqlText}
               onChange={(e) => setSqlText(e.target.value)}
               onKeyDown={(e) => {
@@ -158,7 +160,7 @@ export function AuditSqlTab({ summary, externalSql }: AuditSqlTabProps) {
               }}
               rows={4}
               spellCheck={false}
-              className="w-full rounded-sm border border-border bg-surface p-2 font-mono text-xs text-ink focus:outline-none focus:border-forest"
+              className="w-full rounded-sm border border-border bg-surface p-2 font-mono text-xs text-ink focus:border-forest"
             />
             <div className="flex items-center justify-between text-[10.5px] font-mono text-moss">
               <span>Read-only SQL: SELECT, WITH, DESCRIBE, SHOW, or EXPLAIN</span>
@@ -167,7 +169,7 @@ export function AuditSqlTab({ summary, externalSql }: AuditSqlTabProps) {
           </div>
 
           {sqlError && (
-            <div className="shrink-0 border-b border-danger/30 bg-danger-soft px-3 py-2 text-xs font-mono text-danger">
+            <div role="alert" className="shrink-0 border-b border-danger/30 bg-danger-soft px-3 py-2 text-xs font-mono text-danger">
               {sqlError}
             </div>
           )}
@@ -185,7 +187,7 @@ export function AuditSqlTab({ summary, externalSql }: AuditSqlTabProps) {
                     <thead className="sticky top-0 z-10 bg-surface-muted border-b border-border text-[10.5px] uppercase tracking-wider text-moss">
                       <tr>
                         {sqlResult.columns.map((col) => (
-                          <th key={col} className="px-2.5 py-1.5 border-r border-border-light font-semibold whitespace-nowrap">
+                          <th scope="col" key={col} className="px-2.5 py-1.5 border-r border-border-light font-semibold whitespace-nowrap">
                             {col}
                           </th>
                         ))}
@@ -236,12 +238,12 @@ export function AuditSqlTab({ summary, externalSql }: AuditSqlTabProps) {
               <table className="w-full border-collapse text-left text-[11.5px]">
                 <thead className="sticky top-0 bg-surface-muted border-b border-border text-[10.5px] uppercase tracking-wider text-moss">
                   <tr>
-                    <th className="px-3 py-1.5 border-r border-border-light font-semibold">Timestamp</th>
-                    <th className="px-3 py-1.5 border-r border-border-light font-semibold">Action</th>
-                    <th className="px-3 py-1.5 border-r border-border-light font-semibold">ASN Line</th>
-                    <th className="px-3 py-1.5 border-r border-border-light font-semibold">Resolved SKU</th>
-                    <th className="px-3 py-1.5 border-r border-border-light font-semibold">Operator</th>
-                    <th className="px-3 py-1.5 font-semibold">SHA-256 Hash</th>
+                    <th scope="col" className="px-3 py-1.5 border-r border-border-light font-semibold">Timestamp</th>
+                    <th scope="col" className="px-3 py-1.5 border-r border-border-light font-semibold">Action</th>
+                    <th scope="col" className="px-3 py-1.5 border-r border-border-light font-semibold">ASN Line</th>
+                    <th scope="col" className="px-3 py-1.5 border-r border-border-light font-semibold">Resolved SKU</th>
+                    <th scope="col" className="px-3 py-1.5 border-r border-border-light font-semibold">Operator</th>
+                    <th scope="col" className="px-3 py-1.5 font-semibold">SHA-256 Hash</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-light">

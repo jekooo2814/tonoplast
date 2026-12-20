@@ -167,21 +167,22 @@ export function InventoryBomTab({ config, bomRows, inventoryRows, onGoImport }: 
             <table className="w-full border-collapse text-left text-[11.5px]">
               <thead className="sticky top-0 z-10 bg-surface-muted border-b border-border text-[10.5px] uppercase tracking-wider text-moss">
                 <tr>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Assembly Line</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Component SKU</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Gross Req</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Norm Avail</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Net Deficit</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold w-44">Coverage vs 48h</th>
-                  <th className="px-2.5 py-1.5 text-right font-semibold">Stoppage Exposure</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Assembly Line</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Component SKU</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Gross Req</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Norm Avail</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Net Deficit</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold w-44">Coverage vs 48h</th>
+                  <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">Stoppage Exposure</th>
                 </tr>
                 {/* Inline Column Filters (ERPNext style) */}
                 <tr className="bg-ivory border-b border-border">
                   <th className="px-2 py-1 border-r border-border-light">
                     <div className="relative">
-                      <Search className="h-2.5 w-2.5 text-moss absolute left-1.5 top-1.5" />
+                      <Search className="h-2.5 w-2.5 text-moss absolute left-1.5 top-1.5" aria-hidden="true" />
                       <input
                         type="search"
+                        aria-label="Filter BOM by assembly line"
                         value={lineFilter}
                         onChange={(e) => setLineFilter(e.target.value)}
                         placeholder="Filter line..."
@@ -192,6 +193,7 @@ export function InventoryBomTab({ config, bomRows, inventoryRows, onGoImport }: 
                   <th className="px-2 py-1 border-r border-border-light">
                     <input
                       type="search"
+                      aria-label="Filter BOM by component SKU"
                       value={skuFilter}
                       onChange={(e) => setSkuFilter(e.target.value)}
                       placeholder="Filter SKU..."
@@ -211,7 +213,15 @@ export function InventoryBomTab({ config, bomRows, inventoryRows, onGoImport }: 
                     <>
                       <tr
                         key={`grp-${group.lineId}`}
+                        tabIndex={0}
+                        aria-expanded={!collapsed}
                         onClick={() => toggleLine(group.lineId)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            toggleLine(group.lineId);
+                          }
+                        }}
                         className="bg-surface-muted/75 hover:bg-sage-soft/50 cursor-pointer font-semibold"
                       >
                         <td className="px-2.5 py-1.5 border-r border-border-light font-mono text-ink whitespace-nowrap">
@@ -290,18 +300,25 @@ export function InventoryBomTab({ config, bomRows, inventoryRows, onGoImport }: 
             <table className="w-full border-collapse text-left text-[11.5px]">
               <thead className="sticky top-0 z-10 bg-surface-muted border-b border-border text-[10.5px] uppercase tracking-wider text-moss">
                 <tr>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Part Num</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light font-semibold">Storage Bin</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">ERP Book Qty</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">WMS Physical</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Phantom Delta</th>
-                  <th className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">True Pickable ATP</th>
-                  <th className="px-2.5 py-1.5 text-right font-semibold">Phantom Value</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Part Num</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light font-semibold">Storage Bin</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">ERP Book Qty</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">WMS Physical</th>
+                  <th scope="col" className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold">Phantom Delta</th>
+                  <th
+                    scope="col"
+                    className="px-2.5 py-1.5 border-r border-border-light text-right font-semibold"
+                    title="Available inventory = max(0, Physical Count - Allocated Stock - QA Hold)"
+                  >
+                    True Pickable ATP
+                  </th>
+                  <th scope="col" className="px-2.5 py-1.5 text-right font-semibold">Phantom Value</th>
                 </tr>
                 <tr className="bg-ivory border-b border-border">
                   <th className="px-2 py-1 border-r border-border-light">
                     <input
                       type="search"
+                      aria-label="Filter inventory by part number"
                       value={skuFilter}
                       onChange={(e) => setSkuFilter(e.target.value)}
                       placeholder="Filter SKU..."
@@ -311,6 +328,7 @@ export function InventoryBomTab({ config, bomRows, inventoryRows, onGoImport }: 
                   <th className="px-2 py-1 border-r border-border-light">
                     <input
                       type="search"
+                      aria-label="Filter inventory by storage bin"
                       value={binFilter}
                       onChange={(e) => setBinFilter(e.target.value)}
                       placeholder="Filter bin..."
@@ -353,7 +371,9 @@ export function InventoryBomTab({ config, bomRows, inventoryRows, onGoImport }: 
             </table>
           </div>
           <div className="h-7 shrink-0 border-t border-border bg-surface-muted px-3 flex items-center justify-between text-[11px] font-mono text-moss">
-            <span>{filteredInv.length.toLocaleString()} Storage Bin Record(s)</span>
+            <span>
+              Showing {Math.min(200, filteredInv.length).toLocaleString()} of {filteredInv.length.toLocaleString()} Storage Bin Record(s)
+            </span>
             <span>Sorted by Phantom Inventory Value (descending)</span>
           </div>
         </div>

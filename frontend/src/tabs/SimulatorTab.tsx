@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { RotateCcw } from 'lucide-react';
 import type { WorkspaceConfigDto } from '../lib/api';
 import { api } from '../lib/api';
@@ -27,16 +27,26 @@ export function SimulatorTab({ config }: SimulatorTabProps) {
     exposure_summary: Record<string, unknown>;
   } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [simError, setSimError] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
 
   const run = async (d: number, q: number, s: number) => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
+    setSimError(null);
     try {
       const res = await api.simulate(d, q / 100.0, s);
-      setSimResult(res);
-    } catch {
-      // keep existing state cleanly on transient error
+      if (seq === reqSeqRef.current) {
+        setSimResult(res);
+      }
+    } catch (err) {
+      if (seq === reqSeqRef.current) {
+        setSimError(err instanceof Error ? err.message : 'Simulation recalculation failed.');
+      }
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -166,6 +176,22 @@ export function SimulatorTab({ config }: SimulatorTabProps) {
 
         {/* Right Waterfall & Impact Grid */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden bg-surface">
+          {simError && (
+            <div
+              role="alert"
+              className="shrink-0 border-b border-danger/35 bg-danger-soft px-3 py-1.5 text-xs font-medium text-danger flex items-center justify-between"
+            >
+              <span>{simError}</span>
+              <button type="button" onClick={() => setSimError(null)} className="underline text-[11px]">
+                Dismiss
+              </button>
+            </div>
+          )}
+          {!simResult && loading && (
+            <div className="flex-1 flex items-center justify-center text-xs font-mono text-moss">
+              Calculating baseline exposure waterfall...
+            </div>
+          )}
           {simResult && (
             <>
               <div className="shrink-0 border-b border-border bg-ivory px-4 py-2.5 flex flex-wrap items-center divide-x divide-border text-xs">

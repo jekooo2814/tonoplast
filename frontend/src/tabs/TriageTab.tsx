@@ -79,7 +79,7 @@ export function TriageTab({
   const [qtyInput, setQtyInput] = useState('');
   const [uomInput, setUomInput] = useState('EA');
   const [etaInput, setEtaInput] = useState('');
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
@@ -123,14 +123,25 @@ export function TriageTab({
   }, [filtered, selectedAsn]);
 
   const activeRow = activeIdx >= 0 ? filtered[activeIdx] : null;
+  const activeRowId = activeRow ? String(activeRow.asn_line_id || '') : '';
+
+  const applyRowToForm = (row: Record<string, unknown>) => {
+    setPartInput(String(row.resolved_part_num || row.internal_part_num || ''));
+    setQtyInput(String(safeNumber(row.harmonized_shipped_qty ?? row.raw_shipped_qty)));
+    setUomInput(String(row.canonical_uom || 'EA'));
+    const etaRaw = String(row.harmonized_eta_date || '').slice(0, 10);
+    setEtaInput(/^\d{4}-\d{2}-\d{2}$/.test(etaRaw) ? etaRaw : new Date().toISOString().slice(0, 10));
+  };
+
+  useEffect(() => {
+    if (!activeRow) return;
+    applyRowToForm(activeRow);
+  }, [activeRowId]);
 
   const populateForm = (row: Record<string, unknown>) => {
     setSelectedAsn(String(row.asn_line_id || ''));
-    setPartInput(String(row.resolved_part_num || row.po_internal_part_num || ''));
-    setQtyInput(String(safeNumber(row.harmonized_shipped_qty || row.raw_shipped_qty)));
-    setUomInput(String(row.normalized_uom || row.po_ordered_uom || 'EA'));
-    setEtaInput(String(row.normalized_eta_date || new Date().toISOString().slice(0, 10)).slice(0, 10));
-    setStatusMsg(null);
+    applyRowToForm(row);
+    setStatusNotice(null);
     setInspectorOpen(true);
   };
 
@@ -307,14 +318,15 @@ export function TriageTab({
           </select>
 
           <div className="relative">
-            <Search className="h-3 w-3 text-moss absolute left-2 top-2" />
+            <Search className="h-3 w-3 text-moss absolute left-2 top-2" aria-hidden="true" />
             <input
               ref={searchInputRef}
               type="search"
+              aria-label="Search ASN, PO, or SKU"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search ASN, PO, SKU... (/)"
-              className="h-7 w-40 sm:w-48 rounded-sm border border-border bg-surface pl-6 pr-2 text-[11px] text-ink placeholder:text-moss focus:outline-none focus:border-forest"
+              className="h-7 w-40 sm:w-48 rounded-sm border border-border bg-surface pl-6 pr-2 text-[11px] text-ink placeholder:text-moss focus:border-forest"
             />
           </div>
 
@@ -340,22 +352,22 @@ export function TriageTab({
       </div>
 
       {/* Master-Detail Split Pane */}
-      <div className="flex-1 min-h-0 flex overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
         {/* Center Dense Spreadsheet Grid */}
         <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
           <div className="flex-1 overflow-auto wb-scroll">
             <table className="w-full border-collapse text-left text-[11.5px]">
               <thead className="sticky top-0 z-10 bg-surface-muted border-b border-border text-[10.5px] uppercase tracking-wider text-moss">
                 <tr>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">#</th>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">Verdict</th>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">Dispatch ID</th>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">PO Ref</th>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">Supplier</th>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">Raw SKU / Qty</th>
-                  <th className="px-2 py-1.5 border-r border-border-light font-semibold">Resolved Part</th>
-                  <th className="px-2 py-1.5 border-r border-border-light text-right font-semibold">Norm / PO</th>
-                  <th className="px-2 py-1.5 text-right font-semibold">Net Risk</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">#</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">Verdict</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">Dispatch ID</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">PO Ref</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">Supplier</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">Raw SKU / Qty</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light font-semibold">Resolved Part</th>
+                  <th scope="col" className="px-2 py-1.5 border-r border-border-light text-right font-semibold">Norm / PO</th>
+                  <th scope="col" className="px-2 py-1.5 text-right font-semibold">Net Risk</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-light">
@@ -371,7 +383,15 @@ export function TriageTab({
                   return (
                     <tr
                       key={id || idx}
+                      tabIndex={0}
+                      aria-selected={Boolean(isSelected)}
                       onClick={() => populateForm(row)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          populateForm(row);
+                        }
+                      }}
                       className={`cursor-pointer ${
                         isSelected ? 'bg-sage-soft/75' : idx % 2 === 1 ? 'bg-ivory/50 hover:bg-sage-soft/30' : 'hover:bg-sage-soft/30'
                       }`}
@@ -396,8 +416,16 @@ export function TriageTab({
                       <td className="px-2 py-1.5 border-r border-border-light font-mono text-moss max-w-[140px] truncate" title={`${String(row.raw_supplier_sku || '')} (${safeNumber(row.raw_shipped_qty)} ${String(row.raw_shipped_uom || '')})`}>
                         {String(row.raw_supplier_sku || '')} ({safeNumber(row.raw_shipped_qty)} {String(row.raw_shipped_uom || '')})
                       </td>
-                      <td className="px-2 py-1.5 border-r border-border-light font-mono text-forest font-medium whitespace-nowrap">
-                        {String(row.resolved_part_num || '—')}
+                      <td className="px-2.5 py-1.5 border-r border-border-light font-mono text-forest font-medium whitespace-nowrap">
+                        <span>{String(row.resolved_part_num || '—')}</span>
+                        {String(row.sku_match_method || '') === 'PLANNER_VERIFIED' && (
+                          <span
+                            title="Manually approved and signed in SHA-256 audit ledger"
+                            className="ml-1.5 inline-flex items-center rounded-xs border border-forest/30 bg-sage-soft px-1 py-0 text-[9.5px] font-sans font-semibold text-canopy"
+                          >
+                            Signed
+                          </span>
+                        )}
                       </td>
                       <td className="px-2 py-1.5 border-r border-border-light text-right font-mono tabular-nums whitespace-nowrap">
                         {safeNumber(row.harmonized_shipped_qty).toLocaleString()} / {safeNumber(row.po_ordered_qty).toLocaleString()}
@@ -425,7 +453,7 @@ export function TriageTab({
 
         {/* Right Detail Match & Override Inspector Drawer (Oracle/Retool Style) */}
         {inspectorOpen && activeRow && (
-          <aside className="flex w-[300px] sm:w-[310px] shrink-0 border-l border-border bg-ivory flex-col overflow-hidden">
+          <aside className="flex w-full lg:w-[310px] max-h-[48%] lg:max-h-none shrink-0 border-t lg:border-t-0 lg:border-l border-border bg-ivory flex-col overflow-hidden">
             <div className="h-9 px-2.5 border-b border-border bg-surface flex items-center justify-between gap-1">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="text-[10.5px] font-bold uppercase tracking-wider text-moss">Detail</span>
@@ -434,6 +462,7 @@ export function TriageTab({
                 </span>
                 <button
                   type="button"
+                  aria-label="Copy ASN Dispatch ID"
                   onClick={() => {
                     void navigator.clipboard?.writeText(String(activeRow.asn_line_id || ''));
                     setCopiedId(true);
@@ -448,6 +477,7 @@ export function TriageTab({
               <div className="flex items-center gap-0.5 shrink-0">
                 <button
                   type="button"
+                  aria-label="Previous queue row"
                   onClick={() => stepRow(-1)}
                   className="p-1 rounded-xs text-moss hover:text-ink hover:bg-surface-muted"
                   title="Previous row (k / ↑)"
@@ -456,6 +486,7 @@ export function TriageTab({
                 </button>
                 <button
                   type="button"
+                  aria-label="Next queue row"
                   onClick={() => stepRow(1)}
                   className="p-1 rounded-xs text-moss hover:text-ink hover:bg-surface-muted"
                   title="Next row (j / ↓)"
@@ -464,6 +495,7 @@ export function TriageTab({
                 </button>
                 <button
                   type="button"
+                  aria-label="Close Inspector"
                   onClick={() => setInspectorOpen(false)}
                   className="p-1 rounded-xs text-moss hover:text-ink hover:bg-surface-muted"
                   title="Close Inspector (Esc)"
@@ -483,9 +515,9 @@ export function TriageTab({
                 <table className="w-full text-[11px] border-collapse">
                   <thead className="bg-ivory border-b border-border-light text-[10px] uppercase text-moss">
                     <tr>
-                      <th className="px-2 py-1 text-left">Field</th>
-                      <th className="px-2 py-1 text-right">Raw ASN</th>
-                      <th className="px-2 py-1 text-right">Norm / PO</th>
+                      <th scope="col" className="px-2 py-1 text-left">Field</th>
+                      <th scope="col" className="px-2 py-1 text-right">Raw ASN</th>
+                      <th scope="col" className="px-2 py-1 text-right">Norm / PO</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border-light font-mono">
@@ -506,7 +538,7 @@ export function TriageTab({
                     <tr>
                       <td className="px-2 py-1 font-sans text-moss">ETA Date</td>
                       <td className="px-2 py-1 text-right text-ink">{String(activeRow.raw_eta_date || '—')}</td>
-                      <td className="px-2 py-1 text-right text-ink">{String(activeRow.normalized_eta_date || '—').slice(0, 10)}</td>
+                      <td className="px-2 py-1 text-right text-ink">{String(activeRow.harmonized_eta_date || '—').slice(0, 10)}</td>
                     </tr>
                     <tr>
                       <td className="px-2 py-1 font-sans text-moss">Exposure</td>
@@ -531,9 +563,9 @@ export function TriageTab({
                 <label className="block space-y-1">
                   <span className="text-[10.5px] font-semibold text-moss uppercase">Resolved Part Num</span>
                   <input
-                    value={partInput || String(activeRow.resolved_part_num || '')}
+                    value={partInput}
                     onChange={(e) => setPartInput(e.target.value)}
-                    className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:outline-none focus:border-forest"
+                    className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:border-forest"
                   />
                 </label>
 
@@ -542,9 +574,11 @@ export function TriageTab({
                     <span className="text-[10.5px] font-semibold text-moss uppercase">Norm Qty</span>
                     <input
                       type="number"
-                      value={qtyInput || String(safeNumber(activeRow.harmonized_shipped_qty || activeRow.raw_shipped_qty))}
+                      min={0}
+                      step="any"
+                      value={qtyInput}
                       onChange={(e) => setQtyInput(e.target.value)}
-                      className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:outline-none focus:border-forest"
+                      className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:border-forest"
                     />
                   </label>
                   <label className="block space-y-1">
@@ -552,7 +586,7 @@ export function TriageTab({
                     <input
                       value={uomInput}
                       onChange={(e) => setUomInput(e.target.value)}
-                      className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:outline-none focus:border-forest"
+                      className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:border-forest"
                     />
                   </label>
                 </div>
@@ -561,15 +595,22 @@ export function TriageTab({
                   <span className="text-[10.5px] font-semibold text-moss uppercase">Normalized ETA Date</span>
                   <input
                     type="date"
-                    value={etaInput || String(activeRow.normalized_eta_date || new Date().toISOString().slice(0, 10)).slice(0, 10)}
+                    value={etaInput}
                     onChange={(e) => setEtaInput(e.target.value)}
-                    className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:outline-none focus:border-forest"
+                    className="w-full h-7 rounded-sm border border-border bg-ivory px-2 font-mono text-xs text-ink focus:border-forest"
                   />
                 </label>
 
-                {statusMsg && (
-                  <div className="rounded-xs border border-forest/30 bg-sage-soft px-2 py-1 text-[11px] font-medium text-canopy">
-                    {statusMsg}
+                {statusNotice && (
+                  <div
+                    role={statusNotice.kind === 'err' ? 'alert' : 'status'}
+                    className={`rounded-xs border px-2 py-1 text-[11px] font-medium ${
+                      statusNotice.kind === 'ok'
+                        ? 'border-forest/30 bg-sage-soft text-canopy'
+                        : 'border-danger/35 bg-danger-soft text-danger'
+                    }`}
+                  >
+                    {statusNotice.text}
                   </div>
                 )}
 
@@ -578,22 +619,41 @@ export function TriageTab({
                     type="button"
                     disabled={submitting}
                     onClick={async () => {
+                      const trimmedPart = partInput.trim();
+                      const parsedQty = Number(qtyInput);
+                      if (!trimmedPart) {
+                        setStatusNotice({ kind: 'err', text: 'Enter a Resolved Part Num before approving.' });
+                        return;
+                      }
+                      if (qtyInput.trim() === '' || !Number.isFinite(parsedQty) || parsedQty < 0) {
+                        setStatusNotice({ kind: 'err', text: 'Norm Qty must be a non-negative number.' });
+                        return;
+                      }
+                      if (!/^\d{4}-\d{2}-\d{2}$/.test(etaInput.trim())) {
+                        setStatusNotice({ kind: 'err', text: 'Select a valid YYYY-MM-DD ETA date.' });
+                        return;
+                      }
+                      const targetAsnId = String(activeRow.asn_line_id);
+                      setSelectedAsn(targetAsnId);
                       setSubmitting(true);
-                      setStatusMsg(null);
+                      setStatusNotice(null);
                       try {
                         await api.approveOverride({
-                          asn_line_id: String(activeRow.asn_line_id),
-                          resolved_part_num: (partInput || String(activeRow.resolved_part_num || 'UNKNOWN')).trim(),
-                          normalized_qty: safeNumber(qtyInput || activeRow.harmonized_shipped_qty),
-                          normalized_uom: uomInput.trim() || 'EA',
-                          normalized_eta_date: (etaInput || new Date().toISOString().slice(0, 10)).slice(0, 10),
+                          asn_line_id: targetAsnId,
+                          resolved_part_num: trimmedPart,
+                          normalized_qty: parsedQty,
+                          normalized_uom: uomInput.trim() || String(activeRow.canonical_uom || 'EA'),
+                          normalized_eta_date: etaInput.trim(),
                           action: 'PLANNER_APPROVED_EXPEDITE',
                           user: 'cockpit_operator',
                         });
                         await onRefresh();
-                        setStatusMsg('Approved and appended to SHA-256 audit ledger.');
+                        setStatusNotice({ kind: 'ok', text: 'Approved and appended to SHA-256 audit ledger.' });
                       } catch (err) {
-                        setStatusMsg(err instanceof Error ? err.message : 'Approval failed.');
+                        setStatusNotice({
+                          kind: 'err',
+                          text: err instanceof Error ? err.message : 'Approval failed.',
+                        });
                       } finally {
                         setSubmitting(false);
                       }
@@ -605,21 +665,31 @@ export function TriageTab({
                   </button>
                   <button
                     type="button"
-                    disabled={submitting}
+                    disabled={submitting || String(activeRow.sku_match_method || '') !== 'PLANNER_VERIFIED'}
+                    title={
+                      String(activeRow.sku_match_method || '') === 'PLANNER_VERIFIED'
+                        ? 'Revert this signed planner override and log rollback hash'
+                        : 'Only manually approved rows (PLANNER_VERIFIED) can be reverted'
+                    }
                     onClick={async () => {
+                      const targetAsnId = String(activeRow.asn_line_id);
+                      setSelectedAsn(targetAsnId);
                       setSubmitting(true);
-                      setStatusMsg(null);
+                      setStatusNotice(null);
                       try {
-                        await api.revertOverride(String(activeRow.asn_line_id));
+                        await api.revertOverride(targetAsnId);
                         await onRefresh();
-                        setStatusMsg('Reverted override and logged rollback hash.');
+                        setStatusNotice({ kind: 'ok', text: 'Reverted override and logged rollback hash.' });
                       } catch (err) {
-                        setStatusMsg(err instanceof Error ? err.message : 'Revert failed.');
+                        setStatusNotice({
+                          kind: 'err',
+                          text: err instanceof Error ? err.message : 'Revert failed.',
+                        });
                       } finally {
                         setSubmitting(false);
                       }
                     }}
-                    className="h-7 px-2.5 rounded-sm border border-border bg-ivory hover:border-danger text-ink text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                    className="h-7 px-2.5 rounded-sm border border-border bg-ivory hover:border-danger text-ink text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-45"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Revert

@@ -39,7 +39,7 @@ export function StatusBar({ config, summary, auditCount, chainValid }: StatusBar
       </div>
 
       <div className="flex items-center gap-3 shrink-0">
-        <span className="hidden xl:inline text-white/55">
+        <span className="hidden xl:inline text-white/75">
           j/k Navigate &bull; / Search &bull; Ctrl+B Explorer &bull; Ctrl+K Command
         </span>
         <span className="hidden xl:inline text-white/40">|</span>
@@ -52,7 +52,7 @@ export function StatusBar({ config, summary, auditCount, chainValid }: StatusBar
           <span>SHA-256 ({auditCount})</span>
         </span>
         <span className="text-white/40">|</span>
-        <span className="text-white/80">v{config?.app_version || '0.3.7'}</span>
+        <span className="text-white/80">{config?.app_version ? `v${config.app_version}` : '...'}</span>
       </div>
     </footer>
   );

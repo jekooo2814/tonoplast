@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityRail } from './components/ActivityRail';
 import { CommandPalette } from './components/CommandPalette';
+import { ConfirmModal } from './components/ConfirmModal';
 import { ExplorerPane } from './components/ExplorerPane';
 import { StatusBar } from './components/StatusBar';
 import { TopCommandBar, type WorkbenchViewId } from './components/TopCommandBar';
@@ -52,8 +53,16 @@ export function App() {
 
   const [updateInfo, setUpdateInfo] = useState<DesktopUpdateCheckDto | null>(null);
   const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const refreshAll = useCallback(async () => {
     setErrorBanner(null);
@@ -80,6 +89,8 @@ export function App() {
       setAuditMeta({ chainValid: audRes.chain_valid, count: audRes.count });
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to load workspace analytics.');
+    } finally {
+      setInitialLoading(false);
     }
   }, []);
 
@@ -149,6 +160,67 @@ export function App() {
     }
   };
 
+  const totalWorkspaceRows = useMemo(() => {
+    const counts = summary?.telemetry?.table_row_counts || {};
+    const userTables = [
+      'ASN_LINES_RAW',
+      'PURCHASE_ORDER_LINES',
+      'ITEM_MASTER',
+      'BILL_OF_MATERIALS',
+      'PRODUCTION_SCHEDULES',
+      'WAREHOUSE_INVENTORY_LEDGER',
+      'SUPPLIER_MASTER',
+      'SUPPLIER_INVOICES',
+      'SUPPLIER_CATALOG_CROSS_REF',
+    ];
+    return userTables.reduce((acc, tbl) => acc + safeNumber(counts[tbl]), 0);
+  }, [summary]);
+
+  const requestLoadDemo = async () => {
+    if (totalWorkspaceRows === 0) {
+      await runAction(() => api.loadDemo());
+      return;
+    }
+    setConfirmState({
+      title: 'Load Sample Demo Dataset',
+      message: `This workspace currently has ${totalWorkspaceRows.toLocaleString()} row(s) loaded. Loading the sample plant dataset will replace existing tables in this workspace.`,
+      confirmLabel: 'Replace & Load Demo',
+      danger: false,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await runAction(() => api.loadDemo());
+      },
+    });
+  };
+
+  const requestResetApprovals = async () => {
+    setConfirmState({
+      title: 'Reset Manual Planner Approvals',
+      message:
+        'Reset all signed planner SKU/quantity/ETA overrides back to raw harmonized values and record a rollback event in the audit ledger?',
+      confirmLabel: 'Reset Approvals',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await runAction(() => api.resetOverrides());
+      },
+    });
+  };
+
+  const requestClearWorkspace = async () => {
+    setConfirmState({
+      title: 'Clear All Workspace Tables',
+      message:
+        'Permanently delete all uploaded POs, inventory counts, ASNs, BOMs, invoices, and overrides in this active workspace? This cannot be undone.',
+      confirmLabel: 'Clear Workspace',
+      danger: true,
+      onConfirm: async () => {
+        setConfirmState(null);
+        await runAction(() => api.clearWorkspace());
+      },
+    });
+  };
+
   const actionRequiredCount = useMemo(
     () => triageRows.filter((r) => ACTION_VERDICTS.has(String(r.operational_verdict || ''))).length,
     [triageRows],
@@ -172,16 +244,19 @@ export function App() {
         onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
         onOpenPalette={() => setPaletteOpen(true)}
         onRefresh={refreshAll}
-        onLoadDemo={() => runAction(() => api.loadDemo())}
-        onResetApprovals={() => runAction(() => api.resetOverrides())}
-        onClearWorkspace={() => runAction(() => api.clearWorkspace())}
+        onLoadDemo={requestLoadDemo}
+        onResetApprovals={requestResetApprovals}
+        onClearWorkspace={requestClearWorkspace}
         onSwitchWorkspace={(name, create) => runAction(() => api.switchWorkspace(name, create))}
         onCheckUpdate={handleCheckUpdate}
         onApplyUpdate={handleApplyUpdate}
       />
 
       {errorBanner && (
-        <div className="shrink-0 border-b border-danger/35 bg-danger-soft px-3 py-1.5 text-xs font-medium text-danger flex items-center justify-between">
+        <div
+          role="alert"
+          className="shrink-0 border-b border-danger/35 bg-danger-soft px-3 py-1.5 text-xs font-medium text-danger flex items-center justify-between"
+        >
           <span>{errorBanner}</span>
           <button type="button" onClick={() => setErrorBanner(null)} className="underline text-[11px]">
             Dismiss
@@ -226,51 +301,59 @@ export function App() {
         )}
 
         <main className="flex-1 min-w-0 min-h-0 bg-surface flex flex-col overflow-hidden">
-          {activeView === 'triage' && (
-            <TriageTab
-              config={config}
-              summary={summary}
-              triageRows={triageRows}
-              externalVerdict={triageVerdictFilter}
-              onVerdictChange={setTriageVerdictFilter}
-              onGoImport={(tableName) => {
-                if (tableName) setImportTargetTable(tableName);
-                setActiveView('import');
-              }}
-              onLoadDemo={() => runAction(() => api.loadDemo())}
-              onRefresh={refreshAll}
-            />
-          )}
-          {activeView === 'ap' && (
-            <ApReconciliationTab
-              config={config}
-              apRows={apRows}
-              apSummary={apSummary}
-              onGoImport={() => {
-                setImportTargetTable('SUPPLIER_INVOICES');
-                setActiveView('import');
-              }}
-              onLoadDemo={() => runAction(() => api.loadDemo())}
-            />
-          )}
-          {activeView === 'inventory' && (
-            <InventoryBomTab
-              config={config}
-              bomRows={bomRows}
-              inventoryRows={inventoryRows}
-              onGoImport={() => setActiveView('import')}
-            />
-          )}
-          {activeView === 'simulate' && <SimulatorTab config={config} />}
-          {activeView === 'import' && (
-            <ImportMapperTab
-              onRefresh={refreshAll}
-              initialTable={importTargetTable}
-              tableRowCounts={summary?.telemetry?.table_row_counts}
-            />
-          )}
-          {activeView === 'audit' && (
-            <AuditSqlTab summary={summary} externalSql={sqlPresetQuery} />
+          {initialLoading ? (
+            <div className="flex-1 flex items-center justify-center bg-ivory text-xs font-mono text-moss">
+              Loading workspace reconciliation tables...
+            </div>
+          ) : (
+            <>
+              {activeView === 'triage' && (
+                <TriageTab
+                  config={config}
+                  summary={summary}
+                  triageRows={triageRows}
+                  externalVerdict={triageVerdictFilter}
+                  onVerdictChange={setTriageVerdictFilter}
+                  onGoImport={(tableName) => {
+                    if (tableName) setImportTargetTable(tableName);
+                    setActiveView('import');
+                  }}
+                  onLoadDemo={requestLoadDemo}
+                  onRefresh={refreshAll}
+                />
+              )}
+              {activeView === 'ap' && (
+                <ApReconciliationTab
+                  config={config}
+                  apRows={apRows}
+                  apSummary={apSummary}
+                  onGoImport={() => {
+                    setImportTargetTable('SUPPLIER_INVOICES');
+                    setActiveView('import');
+                  }}
+                  onLoadDemo={requestLoadDemo}
+                />
+              )}
+              {activeView === 'inventory' && (
+                <InventoryBomTab
+                  config={config}
+                  bomRows={bomRows}
+                  inventoryRows={inventoryRows}
+                  onGoImport={() => setActiveView('import')}
+                />
+              )}
+              {activeView === 'simulate' && <SimulatorTab config={config} />}
+              {activeView === 'import' && (
+                <ImportMapperTab
+                  onRefresh={refreshAll}
+                  initialTable={importTargetTable}
+                  tableRowCounts={summary?.telemetry?.table_row_counts}
+                />
+              )}
+              {activeView === 'audit' && (
+                <AuditSqlTab summary={summary} externalSql={sqlPresetQuery} />
+              )}
+            </>
           )}
         </main>
       </div>
@@ -296,9 +379,22 @@ export function App() {
           setImportTargetTable(tableName);
           setActiveView('import');
         }}
-        onLoadDemo={() => runAction(() => api.loadDemo())}
-        onResetApprovals={() => runAction(() => api.resetOverrides())}
+        onLoadDemo={requestLoadDemo}
+        onResetApprovals={requestResetApprovals}
         onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
+      />
+
+      <ConfirmModal
+        open={confirmState !== null}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        danger={confirmState?.danger ?? false}
+        busy={busy}
+        onConfirm={() => {
+          if (confirmState) void confirmState.onConfirm();
+        }}
+        onCancel={() => setConfirmState(null)}
       />
     </div>
   );

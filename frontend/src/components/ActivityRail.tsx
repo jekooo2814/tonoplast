@@ -62,12 +62,14 @@ export function ActivityRail({
             <button
               key={item.id}
               type="button"
+              aria-label={item.label}
+              aria-current={active ? 'page' : undefined}
               onClick={() => onSelectView(item.id)}
               title={item.label}
               className={`relative w-13 py-1.5 rounded-sm flex flex-col items-center justify-center gap-0.5 transition-colors ${
                 active
-                  ? 'bg-white/12 text-white before:absolute before:left-0 before:top-1 before:bottom-1 before:w-0.5 before:bg-sage-soft'
-                  : 'text-white/65 hover:text-white hover:bg-white/6'
+                  ? 'bg-white/15 text-white before:absolute before:left-0 before:top-1 before:bottom-1 before:w-0.5 before:bg-sage-soft'
+                  : 'text-white/85 hover:text-white hover:bg-white/10'
               }`}
             >
               <Icon className="h-4 w-4" />
@@ -86,8 +88,10 @@ export function ActivityRail({
         <button
           type="button"
           onClick={onToggleExplorer}
+          aria-label={explorerOpen ? 'Collapse Schema Explorer' : 'Expand Schema Explorer'}
+          aria-expanded={explorerOpen}
           title={explorerOpen ? 'Collapse Schema Explorer' : 'Expand Schema Explorer'}
-          className="w-9 h-8 rounded-sm inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10"
+          className="w-9 h-8 rounded-sm inline-flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10"
         >
           {explorerOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
         </button>
@@ -95,8 +99,9 @@ export function ActivityRail({
           href="/docs"
           target="_blank"
           rel="noreferrer"
+          aria-label="Open FastAPI OpenAPI REST Docs"
           title="Open FastAPI OpenAPI / REST Docs"
-          className="w-9 h-8 rounded-sm inline-flex items-center justify-center text-white/70 hover:text-white hover:bg-white/10"
+          className="w-9 h-8 rounded-sm inline-flex items-center justify-center text-white/85 hover:text-white hover:bg-white/10"
         >
           <BookOpen className="h-4 w-4" />
         </a>

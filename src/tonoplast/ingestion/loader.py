@@ -16,9 +16,10 @@ import math
 from pathlib import Path
 import re
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
+import zipfile
 import pandas as pd
 
-from tonoplast.engine.harmonizer import parse_asn_date
+from tonoplast.engine.harmonizer import parse_asn_date, parse_numeric_value
 
 
 TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
@@ -424,6 +425,41 @@ _STRING_ID_COLUMNS_BY_TABLE: Dict[str, Tuple[str, ...]] = {
     ),
 }
 
+_PRIMARY_KEY_BY_TABLE: Dict[str, str] = {
+    "SUPPLIER_MASTER": "supplier_id",
+    "ITEM_MASTER": "internal_part_num",
+    "BILL_OF_MATERIALS": "bom_id",
+    "PURCHASE_ORDER_LINES": "po_line_id",
+    "ASN_LINES_RAW": "asn_line_id",
+    "WAREHOUSE_INVENTORY_LEDGER": "ledger_id",
+    "PRODUCTION_SCHEDULES": "schedule_id",
+    "SUPPLIER_CATALOG_CROSS_REF": "cross_ref_id",
+    "SUPPLIER_INVOICES": "invoice_line_id",
+}
+
+_NON_NEGATIVE_NUMERIC_COLS: Tuple[str, ...] = (
+    "raw_shipped_qty",
+    "ordered_qty",
+    "unit_price",
+    "qty_per_assembly",
+    "scrap_allowance_pct",
+    "standard_pack_size_ea",
+    "unit_weight_kg",
+    "standard_cost",
+    "safety_stock_qty",
+    "planned_lead_time_days",
+    "planned_output_units",
+    "finished_unit_value",
+    "downtime_burn_rate_hr",
+    "erp_system_on_hand_qty",
+    "wms_physical_counted_qty",
+    "allocated_to_prod_qty",
+    "quality_hold_qty",
+    "billed_qty",
+    "billed_unit_price",
+    "billed_line_amount",
+)
+
 STOCK_BUCKET_MODES: Dict[str, str] = {
     "gross_physical": "Gross Physical Count (QA hold subtracted from physical stock)",
     "unrestricted_only": "Unrestricted Stock Only (QA hold is disjoint, e.g. SAP MB52 Unrestricted)",
@@ -580,8 +616,54 @@ def _normalize_header(col: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(col).strip().lower()).strip("_")
 
 
+_MAX_XLSX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+_MAX_XLSX_ENTRY_BYTES = 120 * 1024 * 1024
+_MAX_XLSX_EXPANSION_RATIO = 100.0
+
+
 def _is_excel_filename(name: str) -> bool:
     return name.lower().endswith((".xlsx", ".xlsm", ".xls"))
+
+
+def _validate_excel_zip_safety(source: str | Path | bytes | BinaryIO) -> None:
+    """Reject ZIP bombs, corrupt ZIP containers, and XML ENTITY declarations in XLSX/XLSM files."""
+    if isinstance(source, bytes):
+        stream: Any = BytesIO(source)
+    else:
+        stream = source
+        if hasattr(stream, "seek"):
+            stream.seek(0)
+    try:
+        with zipfile.ZipFile(stream, "r") as zf:
+            total_uncompressed = 0
+            total_compressed = 0
+            for info in zf.infolist():
+                if info.file_size > _MAX_XLSX_ENTRY_BYTES:
+                    raise ValueError(
+                        f"Excel entry '{info.filename}' uncompressed size exceeds safe limit."
+                    )
+                total_uncompressed += info.file_size
+                total_compressed += max(info.compress_size, 1)
+                if total_uncompressed > _MAX_XLSX_UNCOMPRESSED_BYTES:
+                    raise ValueError(
+                        "Excel archive total uncompressed size exceeds safe limit (possible ZIP bomb)."
+                    )
+                if info.filename.lower().endswith((".xml", ".rels")) and info.file_size <= 2 * 1024 * 1024:
+                    with zf.open(info, "r") as entry_fh:
+                        sample = entry_fh.read(65536).upper()
+                        if b"<!ENTITY" in sample:
+                            raise ValueError(
+                                f"Excel archive entry '{info.filename}' contains disallowed XML ENTITY declaration."
+                            )
+            if total_uncompressed > (10 * 1024 * 1024) and (
+                total_uncompressed / max(total_compressed, 1) > _MAX_XLSX_EXPANSION_RATIO
+            ):
+                raise ValueError(
+                    "Excel archive compression expansion ratio exceeds safe threshold (possible ZIP bomb)."
+                )
+    finally:
+        if hasattr(source, "seek"):
+            source.seek(0)
 
 
 def list_excel_sheets(source: str | Path | bytes | BinaryIO, filename: str | None = None) -> List[str]:
@@ -591,6 +673,7 @@ def list_excel_sheets(source: str | Path | bytes | BinaryIO, filename: str | Non
         return []
     import openpyxl
 
+    _validate_excel_zip_safety(source)
     if isinstance(source, bytes):
         wb = openpyxl.load_workbook(BytesIO(source), read_only=True, data_only=True)
     else:
@@ -603,9 +686,42 @@ def list_excel_sheets(source: str | Path | bytes | BinaryIO, filename: str | Non
         wb.close()
 
 
+def _detect_bom_encodings(source: str | Path | bytes | BinaryIO) -> Tuple[str, ...]:
+    head = b""
+    try:
+        if isinstance(source, bytes):
+            head = source[:512]
+        elif isinstance(source, (str, Path)):
+            with Path(source).open("rb") as fh:
+                head = fh.read(512)
+        elif hasattr(source, "read"):
+            if hasattr(source, "seek"):
+                source.seek(0)
+            chunk = source.read(512)
+            head = chunk if isinstance(chunk, bytes) else bytes(chunk)
+            if hasattr(source, "seek"):
+                source.seek(0)
+    except Exception:
+        head = b""
+
+    if head.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return ("utf-32", "utf-8-sig", "utf-8", "latin-1")
+    if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return ("utf-16", "utf-8-sig", "utf-8", "latin-1")
+    if len(head) >= 4:
+        even_nulls = head[0::2].count(0)
+        odd_nulls = head[1::2].count(0)
+        threshold = max(2, len(head) // 8)
+        if even_nulls >= threshold and odd_nulls == 0:
+            return ("utf-16-be", "utf-8-sig", "utf-8", "latin-1")
+        if odd_nulls >= threshold and even_nulls == 0:
+            return ("utf-16-le", "utf-8-sig", "utf-8", "latin-1")
+    return ("utf-8-sig", "utf-8", "latin-1")
+
+
 def _read_csv_with_fallback(source: str | Path | bytes | BinaryIO) -> pd.DataFrame:
     last_exc: Exception | None = None
-    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+    for enc in _detect_bom_encodings(source):
         try:
             buf: Any = BytesIO(source) if isinstance(source, bytes) else source
             if hasattr(buf, "seek"):
@@ -695,6 +811,53 @@ def _load_pdf_tables(source: str | Path | bytes | BinaryIO) -> pd.DataFrame:
     return df
 
 
+def _promote_excel_header_if_banner(df: pd.DataFrame) -> pd.DataFrame:
+    """Promotes an actual table header row when an Excel sheet begins with title/banner rows."""
+    if df is None or len(df) == 0 or len(df.columns) == 0:
+        return df
+
+    known_tokens: set[str] = set()
+    for spec in TABLE_SCHEMAS.values():
+        for col in spec["required"]:
+            known_tokens.add(_normalize_header(col))
+        for col, aliases in spec["aliases"].items():
+            known_tokens.add(_normalize_header(col))
+            for alias in aliases:
+                known_tokens.add(_normalize_header(alias))
+        for col in spec["defaults"]:
+            known_tokens.add(_normalize_header(col))
+
+    def _alias_hits(values: List[Any]) -> int:
+        return sum(1 for v in values if _normalize_header(str(v)) in known_tokens)
+
+    col_strs = [str(c) for c in df.columns]
+    header_hits = _alias_hits(col_strs)
+    has_unnamed = any(c.startswith("Unnamed:") for c in col_strs)
+    if header_hits >= 2 and not has_unnamed:
+        return df
+
+    scan_limit = min(len(df), 10)
+    best_idx: int | None = None
+    best_hits = header_hits
+    for idx in range(scan_limit):
+        row_vals = [("" if pd.isna(v) else str(v).strip()) for v in df.iloc[idx].tolist()]
+        hits = _alias_hits(row_vals)
+        if hits >= 3 and hits > best_hits:
+            best_hits = hits
+            best_idx = idx
+
+    if best_idx is None:
+        return df
+
+    promoted_cols = [
+        (str(v).strip() if not pd.isna(v) and str(v).strip() else f"Unnamed: {i}")
+        for i, v in enumerate(df.iloc[best_idx].tolist())
+    ]
+    sliced = df.iloc[best_idx + 1 :].copy().reset_index(drop=True)
+    sliced.columns = promoted_cols
+    return sliced
+
+
 def load_tabular_file(
     source: str | Path | bytes | BinaryIO,
     filename: str | None = None,
@@ -705,11 +868,14 @@ def load_tabular_file(
     if name.lower().endswith(".pdf"):
         return _load_pdf_tables(source)
     if _is_excel_filename(name):
+        _validate_excel_zip_safety(source)
         if isinstance(source, bytes):
-            return pd.read_excel(BytesIO(source), sheet_name=sheet_name, engine="openpyxl", dtype=str)
-        if hasattr(source, "seek"):
-            source.seek(0)
-        return pd.read_excel(source, sheet_name=sheet_name, engine="openpyxl", dtype=str)
+            df = pd.read_excel(BytesIO(source), sheet_name=sheet_name, engine="openpyxl", dtype=str)
+        else:
+            if hasattr(source, "seek"):
+                source.seek(0)
+            df = pd.read_excel(source, sheet_name=sheet_name, engine="openpyxl", dtype=str)
+        return _promote_excel_header_if_banner(df)
     return _read_csv_with_fallback(source)
 
 
@@ -927,7 +1093,7 @@ def parse_mapping_profile(
 
     if "explicit_mapping" in data:
         raw_map = data["explicit_mapping"]
-        profile_table = str(data.get("table_name") or target_table or "").upper() or None
+        profile_table = str(data.get("table_name") or data.get("target_table") or target_table or "").upper() or None
         bucket_mode = normalize_stock_bucket_mode(data.get("stock_bucket_mode"))
         date_fmt = str(data.get("date_format") or "DD/MM/YYYY").strip() or "DD/MM/YYYY"
     else:
@@ -965,11 +1131,97 @@ def parse_mapping_profile(
     }
 
 
+_TRAILING_ZERO_FLOAT_RE = re.compile(r"\d+\.0+")
+_MISSING_TEXT_MARKERS = frozenset({"nan", "none", "nat"})
+
+
+def _coerce_and_count_numeric_series(
+    series: pd.Series,
+    default: float = 0.0,
+) -> Tuple[pd.Series, int, int]:
+    """Coerce a column to float64 and return (series, na_count, invalid_non_empty_count) in one pass."""
+    if (
+        pd.api.types.is_numeric_dtype(series.dtype)
+        and not pd.api.types.is_bool_dtype(series.dtype)
+        and not pd.api.types.is_object_dtype(series.dtype)
+    ):
+        isna_mask = series.isna()
+        na_cnt = int(isna_mask.sum())
+        float_s = series.astype(float)
+        inf_mask = float_s.isin((float("inf"), float("-inf"))) & (~isna_mask)
+        bad_cnt = int(inf_mask.sum())
+        if bad_cnt > 0:
+            float_s = float_s.mask(inf_mask, default)
+        return float_s.fillna(default), na_cnt, bad_cnt
+
+    parsed_vals: List[float] = []
+    na_cnt = 0
+    bad_cnt = 0
+    parse_cache: Dict[str, Optional[float]] = {}
+
+    for v in series.tolist():
+        if v is None:
+            na_cnt += 1
+            parsed_vals.append(default)
+            continue
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            if math.isnan(v):
+                na_cnt += 1
+                parsed_vals.append(default)
+            elif math.isinf(v):
+                bad_cnt += 1
+                parsed_vals.append(default)
+            else:
+                parsed_vals.append(float(v))
+            continue
+        if isinstance(v, str):
+            text = v.replace("\x00", "").strip() if ("\x00" in v or not v.strip() == v) else v
+            if not text:
+                na_cnt += 1
+                parsed_vals.append(default)
+                continue
+            if text.isascii() and text.isdigit():
+                parsed_vals.append(float(int(text)))
+                continue
+            if text in parse_cache:
+                parsed = parse_cache[text]
+            else:
+                parsed = parse_numeric_value(text)
+                if len(parse_cache) < 4096:
+                    parse_cache[text] = parsed
+            if parsed is None:
+                bad_cnt += 1
+                parsed_vals.append(default)
+            else:
+                parsed_vals.append(float(parsed))
+            continue
+        if pd.isna(v):
+            na_cnt += 1
+            parsed_vals.append(default)
+            continue
+        text = str(v).replace("\x00", "").strip()
+        if not text:
+            na_cnt += 1
+            parsed_vals.append(default)
+            continue
+        parsed = parse_numeric_value(v)
+        if parsed is None:
+            bad_cnt += 1
+            parsed_vals.append(default)
+        else:
+            parsed_vals.append(float(parsed))
+
+    return pd.Series(parsed_vals, index=series.index, dtype=float), na_cnt, bad_cnt
+
+
 def _coerce_numeric_series(series: pd.Series, default: float = 0.0) -> pd.Series:
-    return pd.to_numeric(
-        series.astype(str).str.replace(",", "", regex=False).str.strip(),
-        errors="coerce",
-    ).fillna(default)
+    coerced, _, _ = _coerce_and_count_numeric_series(series, default=default)
+    return coerced
+
+
+def _count_invalid_numeric_cells(series: pd.Series) -> int:
+    _, _, bad_cnt = _coerce_and_count_numeric_series(series, default=0.0)
+    return bad_cnt
 
 
 def _coerce_string_value(val: Any) -> str:
@@ -985,16 +1237,39 @@ def _coerce_string_value(val: Any) -> str:
         if val.is_integer():
             return str(int(val))
         return str(val)
-    text = str(val).strip()
-    if text.lower() in {"nan", "none", "nat"}:
+    text = str(val).replace("\x00", "").strip()
+    if len(text) <= 4 and text.lower() in _MISSING_TEXT_MARKERS:
         return ""
-    if re.fullmatch(r"\d+\.0+", text):
+    if ".0" in text and _TRAILING_ZERO_FLOAT_RE.fullmatch(text):
         return text.split(".", 1)[0]
     return text
 
 
 def _coerce_string_series(series: pd.Series) -> pd.Series:
-    return pd.Series([_coerce_string_value(v) for v in series.tolist()], index=series.index, dtype=object)
+    out: List[str] = []
+    for v in series.tolist():
+        if v is None:
+            out.append("")
+        elif isinstance(v, str):
+            text = v.replace("\x00", "").strip() if ("\x00" in v or v != v.strip()) else v
+            if len(text) <= 4 and text.lower() in _MISSING_TEXT_MARKERS:
+                out.append("")
+            elif ".0" in text and _TRAILING_ZERO_FLOAT_RE.fullmatch(text):
+                out.append(text.split(".", 1)[0])
+            else:
+                out.append(text)
+        elif isinstance(v, int) and not isinstance(v, bool):
+            out.append(str(v))
+        elif isinstance(v, float):
+            if math.isnan(v) or math.isinf(v):
+                out.append("")
+            elif v.is_integer():
+                out.append(str(int(v)))
+            else:
+                out.append(str(v))
+        else:
+            out.append(_coerce_string_value(v))
+    return pd.Series(out, index=series.index, dtype=object)
 
 
 def _coerce_bool_series(series: pd.Series, default: bool = True) -> pd.Series:
@@ -1026,9 +1301,10 @@ def _normalize_date_series(
     out: List[str | None] = []
     invalid_count = 0
     today_iso = datetime.now().date().isoformat()
+    date_cache: Dict[str, Optional[str]] = {}
 
     for val in series.tolist():
-        if val is None or pd.isna(val):
+        if val is None:
             out.append(today_iso if required_non_null else None)
             continue
         if isinstance(val, (pd.Timestamp, datetime)):
@@ -1037,16 +1313,35 @@ def _normalize_date_series(
         if isinstance(val, date):
             out.append(val.isoformat())
             continue
-        raw_str = _coerce_string_value(val)
+        if isinstance(val, str):
+            raw_str = val.replace("\x00", "").strip() if ("\x00" in val or val != val.strip()) else val
+            if len(raw_str) <= 4 and raw_str.lower() in _MISSING_TEXT_MARKERS:
+                raw_str = ""
+        else:
+            if pd.isna(val):
+                out.append(today_iso if required_non_null else None)
+                continue
+            raw_str = _coerce_string_value(val)
         if not raw_str:
             out.append(today_iso if required_non_null else None)
             continue
+        if raw_str in date_cache:
+            iso_val = date_cache[raw_str]
+            if iso_val is None:
+                invalid_count += 1
+                out.append(today_iso if required_non_null else None)
+            else:
+                out.append(iso_val)
+            continue
         parsed = parse_asn_date(raw_str, supplier_date_fmt=date_format)
-        if parsed is None:
+        iso_val = parsed.isoformat() if parsed is not None else None
+        if len(date_cache) < 4096:
+            date_cache[raw_str] = iso_val
+        if iso_val is None:
             invalid_count += 1
             out.append(today_iso if required_non_null else None)
         else:
-            out.append(parsed.isoformat())
+            out.append(iso_val)
 
     return pd.Series(out, index=series.index, dtype=object), invalid_count
 
@@ -1059,9 +1354,10 @@ def _normalize_timestamp_series(
     out: List[datetime] = []
     invalid_count = 0
     dayfirst = date_format.strip().upper().startswith(("DD", "D/", "D-", "D."))
+    ts_cache: Dict[str, Optional[datetime]] = {}
 
     for val in series.tolist():
-        if val is None or pd.isna(val):
+        if val is None:
             out.append(fallback)
             continue
         if isinstance(val, pd.Timestamp):
@@ -1073,20 +1369,51 @@ def _normalize_timestamp_series(
         if isinstance(val, date):
             out.append(datetime.combine(val, datetime.min.time()))
             continue
-        raw_str = _coerce_string_value(val)
+        if isinstance(val, str):
+            raw_str = val.replace("\x00", "").strip() if ("\x00" in val or val != val.strip()) else val
+            if len(raw_str) <= 4 and raw_str.lower() in _MISSING_TEXT_MARKERS:
+                raw_str = ""
+        else:
+            if pd.isna(val):
+                out.append(fallback)
+                continue
+            raw_str = _coerce_string_value(val)
         if not raw_str:
             out.append(fallback)
             continue
-        parsed_ts = pd.to_datetime(raw_str, dayfirst=dayfirst, errors="coerce")
-        if pd.notna(parsed_ts):
-            out.append(pd.Timestamp(parsed_ts).to_pydatetime().replace(tzinfo=None))
+        if raw_str in ts_cache:
+            cached_dt = ts_cache[raw_str]
+            if cached_dt is None:
+                invalid_count += 1
+                out.append(fallback)
+            else:
+                out.append(cached_dt)
             continue
-        parsed_d = parse_asn_date(raw_str, supplier_date_fmt=date_format)
-        if parsed_d is not None:
-            out.append(datetime.combine(parsed_d, datetime.min.time()))
-        else:
+
+        resolved_dt: Optional[datetime] = None
+        if len(raw_str) >= 8 and raw_str[4] == "-" and "-" in raw_str:
+            try:
+                resolved_dt = datetime.fromisoformat(raw_str).replace(tzinfo=None)
+            except ValueError:
+                resolved_dt = None
+
+        if resolved_dt is None:
+            is_iso_ts = bool(re.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}", raw_str))
+            parsed_ts = pd.to_datetime(raw_str, dayfirst=(False if is_iso_ts else dayfirst), errors="coerce")
+            if pd.notna(parsed_ts):
+                resolved_dt = pd.Timestamp(parsed_ts).to_pydatetime().replace(tzinfo=None)
+            else:
+                parsed_d = parse_asn_date(raw_str, supplier_date_fmt=date_format)
+                if parsed_d is not None:
+                    resolved_dt = datetime.combine(parsed_d, datetime.min.time())
+
+        if len(ts_cache) < 4096:
+            ts_cache[raw_str] = resolved_dt
+        if resolved_dt is None:
             invalid_count += 1
             out.append(fallback)
+        else:
+            out.append(resolved_dt)
 
     return pd.Series(out, index=series.index, dtype=object), invalid_count
 
@@ -1186,16 +1513,27 @@ def validate_and_prepare_table(
 
     for num_col in _NUMERIC_COLUMNS_BY_TABLE.get(table_key, ()):
         if num_col in df.columns:
-            df[num_col] = _coerce_numeric_series(df[num_col], default=0.0)
+            coerced_num, na_num_cnt, bad_num_cnt = _coerce_and_count_numeric_series(df[num_col], default=0.0)
+            df[num_col] = coerced_num
+            if na_num_cnt > 0 and num_col in schema["required"]:
+                warnings.append(
+                    f"Column '{num_col}' contained {na_num_cnt} empty/NA value(s) — defaulted to 0.0."
+                )
+            if bad_num_cnt > 0:
+                warnings.append(
+                    f"Column '{num_col}' contained {bad_num_cnt} non-numeric value(s) — coerced to 0.0."
+                )
+            if num_col in _NON_NEGATIVE_NUMERIC_COLS:
+                neg_cnt = int((df[num_col] < 0.0).sum())
+                if neg_cnt > 0:
+                    warnings.append(
+                        f"Column '{num_col}' contained {neg_cnt} negative numeric value(s) flagged for review."
+                    )
 
     for opt_num_col in _OPTIONAL_NUMERIC_COLUMNS_BY_TABLE.get(table_key, ()):
         if opt_num_col in df.columns:
-            parsed_opt = pd.to_numeric(
-                df[opt_num_col].astype(str).str.replace(",", "", regex=False).str.strip(),
-                errors="coerce",
-            )
             df[opt_num_col] = pd.Series(
-                [None if pd.isna(v) else float(v) for v in parsed_opt.tolist()],
+                [parse_numeric_value(v) for v in df[opt_num_col].tolist()],
                 index=df.index,
                 dtype=object,
             )
@@ -1279,6 +1617,16 @@ def validate_and_prepare_table(
             df.loc[zero_rate_mask, "billed_unit_price"] = (
                 df.loc[zero_rate_mask, "billed_line_amount"] / df.loc[zero_rate_mask, "billed_qty"]
             ).round(4)
+
+    pk_col = _PRIMARY_KEY_BY_TABLE.get(table_key)
+    if pk_col and pk_col in df.columns:
+        before_cnt = len(df)
+        df = df.drop_duplicates(subset=[pk_col], keep="first").reset_index(drop=True)
+        dropped_cnt = before_cnt - len(df)
+        if dropped_cnt > 0:
+            warnings.append(
+                f"Column '{pk_col}' contained {dropped_cnt} duplicate primary key row(s) — kept first occurrence."
+            )
 
     return IngestionReport(
         table_name=table_key,

@@ -8,14 +8,15 @@ contexts and cryptographic SHA-256 override auditing.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 from io import BytesIO
+import math
 import os
 from pathlib import Path
 import re
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Set, Tuple
 import uuid
 from dotenv import load_dotenv
 import pandas as pd
@@ -23,7 +24,7 @@ import duckdb
 
 from tonoplast.data_generator.generate_all import generate_dataset
 from tonoplast.engine import domain_config
-from tonoplast.engine.harmonizer import register_duckdb_udfs
+from tonoplast.engine.harmonizer import build_ngram_inverted_index, register_duckdb_udfs
 from tonoplast.engine.plugins import PluginRegistry
 
 load_dotenv()
@@ -33,9 +34,77 @@ _ATTACHED_POOLS: Dict[str, list[Any]] = {}
 _SHARED_CLIENTS: Dict[Tuple[str, str, str], "TonoplastClient"] = {}
 
 
+_VALID_SCHEMA_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+_VALID_MEM_LIMIT_RE = re.compile(r"^\d+(?:\.\d+)?(?:KB|MB|GB|TB|KiB|MiB|GiB|TiB)$", re.IGNORECASE)
+_FORMULA_PREFIX_CHARS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _apply_duckdb_runtime_settings(conn: Any) -> None:
+    """Apply security confinement plus optional low-memory thread/RAM caps from env."""
+    raw_threads = os.getenv("TONOPLAST_DUCKDB_THREADS", "").strip()
+    if raw_threads:
+        try:
+            threads_val = int(raw_threads)
+            if 1 <= threads_val <= 64:
+                conn.execute(f"SET threads = {threads_val}")
+        except ValueError:
+            pass
+    raw_mem = os.getenv("TONOPLAST_DUCKDB_MEMORY_LIMIT", "").strip()
+    if raw_mem and _VALID_MEM_LIMIT_RE.fullmatch(raw_mem):
+        conn.execute(f"SET memory_limit = '{raw_mem}'")
+    conn.execute("SET enable_external_access = false")
+
+
 def _is_duckdb_lock_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return "being used by another process" in msg or "conflicting lock" in msg
+
+
+def _is_duckdb_corrupt_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return (
+        "not a valid duckdb" in msg
+        or "corrupt" in msg
+        or "failure while reading" in msg
+        or "checksum" in msg
+        or ("wal" in msg and ("error" in msg or "replaying" in msg))
+    )
+
+
+def _quarantine_corrupt_duckdb(db_path: str) -> Path | None:
+    db_file = Path(db_path).resolve()
+    if not db_file.exists():
+        return None
+    stamp = datetime.now().strftime("%Y%m%d%H%M%S")
+    backup = db_file.with_name(f"{db_file.name}.corrupt.{stamp}.bak")
+    os.replace(db_file, backup)
+    wal_file = db_file.with_name(f"{db_file.name}.wal")
+    if wal_file.exists():
+        try:
+            os.replace(wal_file, db_file.with_name(f"{wal_file.name}.corrupt.{stamp}.bak"))
+        except OSError:
+            pass
+    return backup
+
+
+def _stage_temp_csv(df: pd.DataFrame, target_path: Path) -> Path:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(f".{target_path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    df.to_csv(tmp_path, index=False)
+    return tmp_path
+
+
+def _commit_temp_file(tmp_path: Path | None, target_path: Path) -> None:
+    if tmp_path is not None and tmp_path.exists():
+        os.replace(tmp_path, target_path)
+
+
+def _cleanup_temp_file(tmp_path: Path | None) -> None:
+    if tmp_path is not None and tmp_path.exists():
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
 
 
 def get_shared_client(
@@ -261,6 +330,10 @@ class TonoplastClient:
         cfg = domain_config.WorkspaceConfig.from_env()
         self.db_path = db_path if db_path is not None else os.getenv("TONOPLAST_DB_PATH", ":memory:")
         self.schema = (schema or os.getenv("TONOPLAST_SCHEMA", cfg.schema_name)).strip()
+        if not _VALID_SCHEMA_RE.fullmatch(self.schema):
+            raise ValueError(
+                f"Invalid DuckDB schema identifier '{self.schema}': expected alphanumeric/underscore identifier."
+            )
         self.demo_mode = cfg.demo_mode if demo_mode is None else bool(demo_mode)
         self.data_dir = Path(data_dir)
         self.session_id = str(uuid.uuid4())
@@ -272,6 +345,8 @@ class TonoplastClient:
         self._table_snapshots: Dict[str, int] = {}
         self._baseline_cache: Any = None
         self._udf_catalog_map: Dict[str, str] = {}
+        self._udf_catalog_index: Dict[str, Set[str]] = {}
+        self._udf_catalog_version: list[int] = [0]
         self._attached_pool_key: str | None = None
         self.state_version: int = 0
         if plugin_registry is not None:
@@ -292,34 +367,56 @@ class TonoplastClient:
         new_map = self._build_catalog_map()
         self._udf_catalog_map.clear()
         self._udf_catalog_map.update(new_map)
+        new_index = build_ngram_inverted_index(self._udf_catalog_map)
+        self._udf_catalog_index.clear()
+        self._udf_catalog_index.update(new_index)
+        self._udf_catalog_version[0] += 1
+
+    def _open_duckdb_connection(self) -> None:
+        if self.db_path != ":memory:":
+            Path(self.db_path).resolve().parent.mkdir(parents=True, exist_ok=True)
+        if (
+            self.db_path != ":memory:"
+            and Path(self.db_path).stem.lower() == self.schema.lower()
+        ):
+            pool_key = str(Path(self.db_path).resolve())
+            if pool_key not in _ATTACHED_POOLS:
+                root = duckdb.connect(":memory:")
+                escaped = pool_key.replace("'", "''")
+                try:
+                    root.execute(f"ATTACH '{escaped}' AS _tonoplast_db")
+                    _apply_duckdb_runtime_settings(root)
+                except Exception:
+                    root.close()
+                    raise
+                _ATTACHED_POOLS[pool_key] = [root, 0]
+            root, count = _ATTACHED_POOLS[pool_key]
+            _ATTACHED_POOLS[pool_key][1] = count + 1
+            self._attached_pool_key = pool_key
+            self.conn = root.cursor()
+            self.conn.execute("USE _tonoplast_db")
+        else:
+            self.conn = duckdb.connect(database=self.db_path)
+            _apply_duckdb_runtime_settings(self.conn)
+        self.conn.execute(f"SET VARIABLE tonoplast_session_id = '{self.session_id}'")
 
     def connect(self) -> bool:
         """Opens the DuckDB connection and binds the connection-isolated session variable."""
         try:
             with _DUCKDB_LOCK:
                 if self.conn is None:
-                    # DuckDB forbids CREATE VIEW when file catalog stem == schema name;
-                    # attach via an alias on :memory: and hand out an isolated cursor.
-                    if self.db_path != ":memory:":
-                        Path(self.db_path).resolve().parent.mkdir(parents=True, exist_ok=True)
-                    if (
-                        self.db_path != ":memory:"
-                        and Path(self.db_path).stem.lower() == self.schema.lower()
-                    ):
-                        pool_key = str(Path(self.db_path).resolve())
-                        if pool_key not in _ATTACHED_POOLS:
-                            root = duckdb.connect(":memory:")
-                            escaped = pool_key.replace("'", "''")
-                            root.execute(f"ATTACH '{escaped}' AS _tonoplast_db")
-                            _ATTACHED_POOLS[pool_key] = [root, 0]
-                        root, count = _ATTACHED_POOLS[pool_key]
-                        _ATTACHED_POOLS[pool_key][1] = count + 1
-                        self._attached_pool_key = pool_key
-                        self.conn = root.cursor()
-                        self.conn.execute("USE _tonoplast_db")
-                    else:
-                        self.conn = duckdb.connect(database=self.db_path)
-                    self.conn.execute(f"SET VARIABLE tonoplast_session_id = '{self.session_id}'")
+                    try:
+                        self._open_duckdb_connection()
+                    except Exception as first_exc:
+                        if (
+                            self.db_path != ":memory:"
+                            and not _is_duckdb_lock_error(first_exc)
+                            and _is_duckdb_corrupt_error(first_exc)
+                            and _quarantine_corrupt_duckdb(self.db_path) is not None
+                        ):
+                            self._open_duckdb_connection()
+                        else:
+                            raise
             self.mode = "DUCKDB_EMBEDDED"
             self.last_fallback_reason = None
             return True
@@ -353,6 +450,97 @@ class TonoplastClient:
                             _ATTACHED_POOLS[self._attached_pool_key][1] = count - 1
                         self._attached_pool_key = None
 
+    _CSV_DOUBLE_COLS: Dict[str, Tuple[str, ...]] = {
+        "SUPPLIER_MASTER": ("historical_otd_rate", "avg_lead_time_drift_days"),
+        "ITEM_MASTER": (
+            "standard_pack_size_ea",
+            "unit_weight_kg",
+            "standard_cost",
+            "safety_stock_qty",
+            "planned_lead_time_days",
+        ),
+        "BILL_OF_MATERIALS": ("qty_per_assembly", "scrap_allowance_pct"),
+        "PRODUCTION_SCHEDULES": ("planned_output_units", "finished_unit_value", "downtime_burn_rate_hr"),
+        "WAREHOUSE_INVENTORY_LEDGER": (
+            "erp_system_on_hand_qty",
+            "wms_physical_counted_qty",
+            "allocated_to_prod_qty",
+            "quality_hold_qty",
+        ),
+        "PURCHASE_ORDER_LINES": ("ordered_qty", "unit_price"),
+        "ASN_LINES_RAW": ("raw_shipped_qty",),
+        "ASN_PLANNER_OVERRIDES": ("normalized_qty",),
+        "SUPPLIER_CATALOG_CROSS_REF": ("mapping_confidence",),
+        "AUDIT_LOG_LEDGER": ("normalized_qty",),
+        "SUPPLIER_INVOICES": ("billed_qty", "billed_unit_price", "billed_line_amount"),
+    }
+    _CSV_NULLABLE_DOUBLE_COLS: Dict[str, Tuple[str, ...]] = {
+        "SUPPLIER_INVOICES": ("grn_received_qty",),
+    }
+    _CSV_INT_COLS: Dict[str, Tuple[str, ...]] = {
+        "BILL_OF_MATERIALS": ("bom_level",),
+        "PURCHASE_ORDER_LINES": ("line_number",),
+        "SUPPLIER_INVOICES": ("po_line_number_ref",),
+    }
+    _CSV_NULLABLE_INT_COLS: Dict[str, Tuple[str, ...]] = {
+        "ASN_LINES_RAW": ("po_line_number_ref",),
+    }
+    _CSV_BOOL_COLS: Dict[str, Tuple[str, ...]] = {
+        "SUPPLIER_CATALOG_CROSS_REF": ("is_active",),
+    }
+    _CSV_NULLABLE_DATE_COLS: Dict[str, Tuple[str, ...]] = {
+        "PURCHASE_ORDER_LINES": ("order_date", "promised_delivery_date"),
+        "SUPPLIER_INVOICES": ("invoice_date",),
+    }
+
+    @classmethod
+    def _read_persisted_csv(cls, table_name: str, fpath: Path) -> pd.DataFrame:
+        """Reload a persisted workspace CSV preserving leading zeros and empty strings."""
+        key = table_name.upper()
+        df = pd.read_csv(fpath, dtype=str, keep_default_na=False)
+        legacy_renames = {
+            "standard_cost_inr": "standard_cost",
+            "unit_price_inr": "unit_price",
+            "finished_unit_value_inr": "finished_unit_value",
+            "downtime_burn_rate_inr_hr": "downtime_burn_rate_hr",
+        }
+        df = df.rename(
+            columns={k: v for k, v in legacy_renames.items() if k in df.columns and v not in df.columns}
+        )
+        for col in cls._CSV_DOUBLE_COLS.get(key, ()):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0.0)
+        for col in cls._CSV_NULLABLE_DOUBLE_COLS.get(key, ()):
+            if col in df.columns:
+                parsed = pd.to_numeric(df[col], errors="coerce")
+                df[col] = pd.Series(
+                    [None if pd.isna(v) else float(v) for v in parsed.tolist()],
+                    index=df.index,
+                    dtype=object,
+                )
+        for col in cls._CSV_INT_COLS.get(key, ()):
+            if col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(1).astype(int)
+        for col in cls._CSV_NULLABLE_INT_COLS.get(key, ()):
+            if col in df.columns:
+                parsed = pd.to_numeric(df[col], errors="coerce")
+                df[col] = pd.Series(
+                    [None if pd.isna(v) else int(v) for v in parsed.tolist()],
+                    index=df.index,
+                    dtype=object,
+                )
+        for col in cls._CSV_BOOL_COLS.get(key, ()):
+            if col in df.columns:
+                df[col] = df[col].astype(str).str.strip().str.lower().isin({"1", "true", "yes", "y", "active", "on"})
+        for col in cls._CSV_NULLABLE_DATE_COLS.get(key, ()):
+            if col in df.columns:
+                df[col] = pd.Series(
+                    [None if str(v).strip() == "" else str(v).strip() for v in df[col].tolist()],
+                    index=df.index,
+                    dtype=object,
+                )
+        return df
+
     @classmethod
     def _empty_table_df(cls, table_name: str) -> pd.DataFrame:
         cols = cls._TABLE_COLUMNS.get(table_name.upper(), ())
@@ -361,64 +549,6 @@ class TonoplastClient:
     @classmethod
     def _empty_audit_df(cls) -> pd.DataFrame:
         return cls._empty_table_df("AUDIT_LOG_LEDGER")
-
-    _LEGACY_RENAMES: Dict[str, str] = {
-        "standard_cost_inr": "standard_cost",
-        "unit_price_inr": "unit_price",
-        "finished_unit_value_inr": "finished_unit_value",
-        "downtime_burn_rate_inr_hr": "downtime_burn_rate_hr",
-    }
-
-    # Non-text columns per table (DOUBLE / INTEGER / BOOLEAN in schema.sql).
-    _NUMERIC_COLUMNS: Dict[str, frozenset] = {
-        "SUPPLIER_MASTER": frozenset({"historical_otd_rate", "avg_lead_time_drift_days"}),
-        "ITEM_MASTER": frozenset({"standard_pack_size_ea", "unit_weight_kg", "standard_cost",
-                                  "safety_stock_qty", "planned_lead_time_days"}),
-        "BILL_OF_MATERIALS": frozenset({"qty_per_assembly", "scrap_allowance_pct", "bom_level"}),
-        "PRODUCTION_SCHEDULES": frozenset({"planned_output_units", "finished_unit_value",
-                                           "downtime_burn_rate_hr"}),
-        "WAREHOUSE_INVENTORY_LEDGER": frozenset({"erp_system_on_hand_qty", "wms_physical_counted_qty",
-                                                 "allocated_to_prod_qty", "quality_hold_qty"}),
-        "PURCHASE_ORDER_LINES": frozenset({"line_number", "ordered_qty", "unit_price"}),
-        "ASN_LINES_RAW": frozenset({"po_line_number_ref", "raw_shipped_qty"}),
-        "ASN_PLANNER_OVERRIDES": frozenset({"normalized_qty"}),
-        "SUPPLIER_CATALOG_CROSS_REF": frozenset({"mapping_confidence", "is_active"}),
-        "SUPPLIER_INVOICES": frozenset({"po_line_number_ref", "billed_qty", "billed_unit_price",
-                                        "billed_line_amount", "grn_received_qty"}),
-        "AUDIT_LOG_LEDGER": frozenset({"normalized_qty"}),
-    }
-
-    # DATE / TIMESTAMP columns: kept as text, but an empty value means "missing".
-    _TEMPORAL_COLUMNS: Dict[str, frozenset] = {
-        "PRODUCTION_SCHEDULES": frozenset({"scheduled_start_ts", "scheduled_end_ts"}),
-        "WAREHOUSE_INVENTORY_LEDGER": frozenset({"last_cycle_count_ts"}),
-        "PURCHASE_ORDER_LINES": frozenset({"order_date", "promised_delivery_date"}),
-        "ASN_LINES_RAW": frozenset({"ingested_at"}),
-        "ASN_PLANNER_OVERRIDES": frozenset({"normalized_eta_date", "resolved_at"}),
-        "SUPPLIER_CATALOG_CROSS_REF": frozenset({"effective_date"}),
-        "SUPPLIER_INVOICES": frozenset({"invoice_date", "ingested_at"}),
-    }
-
-    _NULL_TOKENS = ["", "NA", "N/A", "NaN", "nan", "NULL", "null", "None"]
-
-    @classmethod
-    def _read_persisted_csv(cls, fpath: Path, table_name: str) -> pd.DataFrame:
-        """Reload a persisted CSV: text columns stay exact (leading zeros, empty strings)."""
-        numeric = cls._NUMERIC_COLUMNS.get(table_name, frozenset())
-        temporal = cls._TEMPORAL_COLUMNS.get(table_name, frozenset())
-        dtype: Dict[str, Any] = {}
-        na_values: Dict[str, Any] = {}
-        for col in pd.read_csv(fpath, nrows=0).columns:
-            kind = cls._LEGACY_RENAMES.get(col, col)
-            if kind in numeric:
-                na_values[col] = cls._NULL_TOKENS
-            elif kind in temporal:
-                dtype[col] = str
-                na_values[col] = cls._NULL_TOKENS
-            else:  # text column: keep exactly as written
-                dtype[col] = str
-                na_values[col] = []
-        return pd.read_csv(fpath, dtype=dtype, na_values=na_values, keep_default_na=False)
 
     def ensure_data_loaded(self) -> Dict[str, pd.DataFrame]:
         """Loads tables from CSV or initializes either deterministic demo data or clean empty tables."""
@@ -443,17 +573,13 @@ class TonoplastClient:
                     t_name = f.replace(".csv", "").upper()
                     fpath = self.data_dir / f
                     if fpath.exists():
-                        loaded_df = self._read_persisted_csv(fpath, t_name)
-                        loaded_df = loaded_df.rename(
-                            columns={k: v for k, v in self._LEGACY_RENAMES.items() if k in loaded_df.columns and v not in loaded_df.columns}
-                        )
-                        self.tables[t_name] = loaded_df
+                        self.tables[t_name] = self._read_persisted_csv(t_name, fpath)
                     else:
                         self.tables[t_name] = self._empty_table_df(t_name)
 
             audit_file = self.data_dir / "audit_log_ledger.csv"
             if audit_file.exists():
-                self.tables["AUDIT_LOG_LEDGER"] = self._read_persisted_csv(audit_file, "AUDIT_LOG_LEDGER")
+                self.tables["AUDIT_LOG_LEDGER"] = self._read_persisted_csv("AUDIT_LOG_LEDGER", audit_file)
             elif "AUDIT_LOG_LEDGER" not in self.tables:
                 self.tables["AUDIT_LOG_LEDGER"] = self._empty_audit_df()
 
@@ -490,6 +616,7 @@ class TonoplastClient:
 
         xref_df = self.tables.get("SUPPLIER_CATALOG_CROSS_REF", pd.DataFrame())
         catalog_map: Dict[str, str] = {}
+        conflicted: set[str] = set()
         if len(xref_df) > 0:
             active = xref_df[xref_df["is_active"] == True] if "is_active" in xref_df.columns else xref_df  # noqa: E712
             for _, row in active.iterrows():
@@ -500,7 +627,12 @@ class TonoplastClient:
                 )
                 clean_v = str(row.get("internal_part_num", "")).strip().upper()
                 if clean_k and clean_v:
-                    catalog_map[clean_k] = clean_v
+                    if clean_k in catalog_map and catalog_map[clean_k] != clean_v:
+                        conflicted.add(clean_k)
+                    else:
+                        catalog_map[clean_k] = clean_v
+        for bad_k in conflicted:
+            catalog_map.pop(bad_k, None)
         return catalog_map
 
     def _load_table_into_db(self, table_name: str, df: pd.DataFrame) -> None:
@@ -568,7 +700,12 @@ class TonoplastClient:
                 self._refresh_sql_schema()
                 self.conn.execute(f"SET VARIABLE tonoplast_session_id = '{self.session_id}'")
                 self._refresh_udf_catalog_map()
-                register_duckdb_udfs(self.conn, catalog_map=self._udf_catalog_map)
+                register_duckdb_udfs(
+                    self.conn,
+                    catalog_map=self._udf_catalog_map,
+                    ngram_index=self._udf_catalog_index,
+                    catalog_version=self._udf_catalog_version,
+                )
             except Exception as exc:
                 raise DatabaseBootstrapError(f"Failed initializing DuckDB connection & UDFs: {exc}") from exc
 
@@ -641,16 +778,39 @@ class TonoplastClient:
             return self.mode, elapsed_ms
 
     def ingest_table(self, table_name: str, df: pd.DataFrame, persist_csv: bool = True) -> int:
-        """Replaces a table in memory, persists CSV if requested, and syncs directly to DuckDB."""
+        """Replaces a table in memory, syncs to DuckDB atomically, and persists CSV if requested."""
         key = table_name.upper()
         with _DUCKDB_LOCK:
             self.ensure_data_loaded()
-            self.tables[key] = df.copy()
-            if persist_csv:
-                self.data_dir.mkdir(parents=True, exist_ok=True)
-                self.tables[key].to_csv(self.data_dir / f"{key.lower()}.csv", index=False)
+            copied = df.copy()
+            csv_target = self.data_dir / f"{key.lower()}.csv"
+            tmp_csv: Path | None = None
+            in_tx = False
+            try:
+                if self._schema_bootstrapped and self.conn is not None:
+                    self.conn.execute("BEGIN TRANSACTION")
+                    in_tx = True
+                    self._load_table_into_db(key, copied)
+                if persist_csv:
+                    tmp_csv = _stage_temp_csv(copied, csv_target)
+                if in_tx and self.conn is not None:
+                    self.conn.execute("COMMIT")
+                    in_tx = False
+                if persist_csv:
+                    _commit_temp_file(tmp_csv, csv_target)
+                    tmp_csv = None
+            except Exception as exc:
+                if in_tx and self.conn is not None:
+                    try:
+                        self.conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                _cleanup_temp_file(tmp_csv)
+                raise DatabaseWriteError(f"Failed ingesting table {key}: {exc}") from exc
+
+            self.tables[key] = copied
             if self._schema_bootstrapped and self.conn is not None:
-                self._load_table_into_db(key, self.tables[key])
+                self._table_snapshots[key] = id(self.tables[key])
                 if key == "SUPPLIER_CATALOG_CROSS_REF":
                     self._refresh_udf_catalog_map()
             self._baseline_cache = None
@@ -673,7 +833,10 @@ class TonoplastClient:
             try:
                 df = self._fetch_df(sql)
             except Exception:
-                self.conn.execute("ROLLBACK")
+                try:
+                    self.conn.execute("ROLLBACK")
+                except Exception:
+                    pass
                 raise
             self.conn.execute("COMMIT")
             return df
@@ -881,12 +1044,30 @@ class TonoplastClient:
                     "estimated_expedite_cost": freight_sum,
                 }
             else:
-                roi_view_df = timed("view_exposure_summary", f"SELECT * FROM {s}.vw_exposure_summary")
-                roi_row = roi_view_df.iloc[0].to_dict() if len(roi_view_df) > 0 else {}
                 inv_mart = timed("view_inventory_true_atp", f"SELECT * FROM {s}.vw_inventory_true_atp")
                 asn_joined = timed("view_asn_harmonized_lineage", f"SELECT * FROM {s}.vw_asn_harmonized_lineage")
                 triage_queue = timed("view_triage_dispatch_queue", f"SELECT * FROM {s}.vw_triage_dispatch_queue")
                 ap_mart = timed("view_ap_three_way_reconciliation", f"SELECT * FROM {s}.vw_ap_three_way_reconciliation")
+                t_exp = time.perf_counter()
+                margin_res = self.conn.execute(
+                    f"SELECT COALESCE(MAX(CASE WHEN policy_key = 'EBITDA_MARGIN_RATIO' THEN policy_value END), 0.15) FROM {s}.POLICY_PARAMETERS"
+                ).fetchone()
+                margin_ratio = float(margin_res[0]) if margin_res and margin_res[0] is not None else 0.15
+                net_sum = float(risk_df["revenue_at_risk_net"].sum()) if len(risk_df) > 0 else 0.0
+                leg_sum = float(risk_df["revenue_at_risk_legacy"].sum()) if len(risk_df) > 0 else 0.0
+                idle_sum = float(risk_df["plant_idle_cost"].sum()) if len(risk_df) > 0 else 0.0
+                freight_sum = float(risk_df["expedited_freight_cost"].sum()) if len(risk_df) > 0 else 0.0
+                roi_row = {
+                    "unreconciled_exposure": leg_sum,
+                    "net_exposure": net_sum,
+                    "false_alarm_value_cleared": max(0.0, leg_sum - net_sum),
+                    "plant_idle_cost": idle_sum,
+                    "contribution_margin_at_risk": round(net_sum * margin_ratio, 2),
+                    "unrecoverable_stoppage_exposure": round(idle_sum + (net_sum * margin_ratio), 2),
+                    "total_stoppage_exposure": net_sum + idle_sum,
+                    "estimated_expedite_cost": freight_sum,
+                }
+                stages["view_exposure_summary"] = round((time.perf_counter() - t_exp) * 1000.0, 2)
 
         ts = time.perf_counter()
         sched_df = self.tables["PRODUCTION_SCHEDULES"]
@@ -1007,31 +1188,32 @@ class TonoplastClient:
         demand_surge_multiplier: float = 1.0,
     ) -> Dict[str, Any]:
         """Computes baseline vs disrupted state plus a strictly additive attribution waterfall."""
-        baseline = self.compute_analytical_marts(0, 0.0, 1.0)
-        simulated = self.compute_analytical_marts(transit_delay_days, quarantine_defect_pct, demand_surge_multiplier)
+        with _DUCKDB_LOCK:
+            baseline = self.compute_analytical_marts(0, 0.0, 1.0)
+            simulated = self.compute_analytical_marts(transit_delay_days, quarantine_defect_pct, demand_surge_multiplier)
 
-        base_net = float(baseline["financial_roi_mart"]["net_exposure"])
-        sim_net = float(simulated["financial_roi_mart"]["net_exposure"])
-        delta_net = sim_net - base_net
+            base_net = float(baseline["financial_roi_mart"]["net_exposure"])
+            sim_net = float(simulated["financial_roi_mart"]["net_exposure"])
+            delta_net = sim_net - base_net
 
-        base_exposure = float(baseline["financial_roi_mart"]["total_stoppage_exposure"])
-        sim_exposure = float(simulated["financial_roi_mart"]["total_stoppage_exposure"])
-        delta_exposure = sim_exposure - base_exposure
+            base_exposure = float(baseline["financial_roi_mart"]["total_stoppage_exposure"])
+            sim_exposure = float(simulated["financial_roi_mart"]["total_stoppage_exposure"])
+            delta_exposure = sim_exposure - base_exposure
 
-        def _min_hours(df: pd.DataFrame) -> float:
-            if len(df) == 0 or "hours_to_starvation_harmonized" not in df.columns:
-                return float(domain_config.PLANNING_HORIZON_HOURS)
-            vals = pd.to_numeric(df["hours_to_starvation_harmonized"], errors="coerce").dropna()
-            return float(vals.min()) if len(vals) > 0 else float(domain_config.PLANNING_HORIZON_HOURS)
+            def _min_hours(df: pd.DataFrame) -> float:
+                if len(df) == 0 or "hours_to_starvation_harmonized" not in df.columns:
+                    return float(domain_config.PLANNING_HORIZON_HOURS)
+                vals = pd.to_numeric(df["hours_to_starvation_harmonized"], errors="coerce").dropna()
+                return float(vals.min()) if len(vals) > 0 else float(domain_config.PLANNING_HORIZON_HOURS)
 
-        base_min_hrs = _min_hours(baseline["bom_risk_mart"])
-        sim_min_hrs = _min_hours(simulated["bom_risk_mart"])
-        delta_hrs = round(sim_min_hrs - base_min_hrs, 1)
+            base_min_hrs = _min_hours(baseline["bom_risk_mart"])
+            sim_min_hrs = _min_hours(simulated["bom_risk_mart"])
+            delta_hrs = round(sim_min_hrs - base_min_hrs, 1)
 
-        step1_net, _ = self._scenario_totals(transit_delay_days, 0.0, 1.0)
-        step2_net, _ = self._scenario_totals(transit_delay_days, quarantine_defect_pct, 1.0)
-        # Restore active scenario parameters on connection
-        self._sync_simulation_parameters(transit_delay_days, quarantine_defect_pct, demand_surge_multiplier)
+            step1_net, _ = self._scenario_totals(transit_delay_days, 0.0, 1.0)
+            step2_net, _ = self._scenario_totals(transit_delay_days, quarantine_defect_pct, 1.0)
+            # Restore active scenario parameters on connection under _DUCKDB_LOCK
+            self._sync_simulation_parameters(transit_delay_days, quarantine_defect_pct, demand_surge_multiplier)
 
         s0 = round(base_net, 2)
         s1 = round(step1_net, 2)
@@ -1069,14 +1251,20 @@ class TonoplastClient:
         normalized_uom: str,
         action: str,
         operator_id: str,
+        _tx_stage: Dict[str, Any] | None = None,
     ) -> str:
         audit_df = self.tables.get("AUDIT_LOG_LEDGER")
+        max_seq = 0
         if audit_df is None or len(audit_df) == 0:
             prev_hash = GENESIS_HASH
             next_seq = 1
         else:
             prev_hash = str(audit_df.iloc[-1].get("sha256_hash", GENESIS_HASH))
-            next_seq = len(audit_df) + 1
+            for eid in audit_df["event_id"].astype(str).tolist():
+                m_seq = re.search(r"-(\d+)$", eid.strip())
+                if m_seq:
+                    max_seq = max(max_seq, int(m_seq.group(1)))
+            next_seq = max(len(audit_df), max_seq) + 1
 
         ts_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         event_id = f"AUD-{datetime.now().strftime('%Y%m%d')}-{next_seq:04d}"
@@ -1105,9 +1293,7 @@ class TonoplastClient:
             if audit_df is None or len(audit_df) == 0
             else pd.concat([audit_df, new_audit_row], ignore_index=True)
         )
-        self.tables["AUDIT_LOG_LEDGER"] = updated_audit
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        updated_audit.to_csv(self.data_dir / "audit_log_ledger.csv", index=False)
+        audit_target = self.data_dir / "audit_log_ledger.csv"
 
         if self._schema_bootstrapped and self.conn is not None:
             try:
@@ -1132,9 +1318,19 @@ class TonoplastClient:
                         prev_hash,
                     ],
                 )
-                self._table_snapshots["AUDIT_LOG_LEDGER"] = id(updated_audit)
             except Exception as exc:
                 raise DatabaseWriteError(f"Audit event insert failed: {exc}") from exc
+
+        tmp_audit = _stage_temp_csv(updated_audit, audit_target)
+        if _tx_stage is not None:
+            _tx_stage["audit_df"] = updated_audit
+            _tx_stage["tmp_audit"] = tmp_audit
+            _tx_stage["audit_target"] = audit_target
+        else:
+            _commit_temp_file(tmp_audit, audit_target)
+            self.tables["AUDIT_LOG_LEDGER"] = updated_audit
+            if self._schema_bootstrapped and self.conn is not None:
+                self._table_snapshots["AUDIT_LOG_LEDGER"] = id(updated_audit)
 
         return sha256_hash
 
@@ -1169,6 +1365,57 @@ class TonoplastClient:
         df["chain_verified"] = statuses
         return df, is_valid
 
+    def _apply_override_and_audit(
+        self,
+        db_op: Any,
+        updated_ov: pd.DataFrame,
+        audit_kwargs: Dict[str, Any],
+        error_prefix: str,
+    ) -> None:
+        """Atomically execute override SQL mutation, audit logging, and CSV swaps together."""
+        assert self.conn is not None
+        ov_target = self.data_dir / "asn_planner_overrides.csv"
+        tmp_ov: Path | None = None
+        tx_stage: Dict[str, Any] = {}
+        prev_audit = self.tables.get("AUDIT_LOG_LEDGER")
+        in_tx = False
+        try:
+            self.conn.execute("BEGIN TRANSACTION")
+            in_tx = True
+            db_op()
+            try:
+                self._log_audit_event(**audit_kwargs, _tx_stage=tx_stage)
+            except TypeError:
+                # Support callers/tests that monkeypatch _log_audit_event without _tx_stage
+                self._log_audit_event(**audit_kwargs)
+            tmp_ov = _stage_temp_csv(updated_ov, ov_target)
+            self.conn.execute("COMMIT")
+            in_tx = False
+        except Exception as exc:
+            if in_tx:
+                try:
+                    self.conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+            _cleanup_temp_file(tmp_ov)
+            _cleanup_temp_file(tx_stage.get("tmp_audit"))
+            if prev_audit is not None:
+                self.tables["AUDIT_LOG_LEDGER"] = prev_audit
+            if isinstance(exc, DatabaseWriteError):
+                raise
+            raise DatabaseWriteError(f"{error_prefix}: {exc}") from exc
+
+        _commit_temp_file(tmp_ov, ov_target)
+        if tx_stage:
+            _commit_temp_file(tx_stage.get("tmp_audit"), tx_stage["audit_target"])
+            self.tables["AUDIT_LOG_LEDGER"] = tx_stage["audit_df"]
+            self._table_snapshots["AUDIT_LOG_LEDGER"] = id(tx_stage["audit_df"])
+
+        self.tables["ASN_PLANNER_OVERRIDES"] = updated_ov
+        self._table_snapshots["ASN_PLANNER_OVERRIDES"] = id(updated_ov)
+        self._baseline_cache = None
+        self.state_version += 1
+
     def approve_harmonization_override(
         self,
         asn_line_id: str,
@@ -1189,28 +1436,29 @@ class TonoplastClient:
             if not self.plugins.auth_provider.can_approve_override(tenant):
                 raise DatabaseWriteError(f"User '{tenant.user_id}' lacks override approval permission.")
 
-            ov_df = self.tables["ASN_PLANNER_OVERRIDES"]
-            ov_df = ov_df[ov_df["asn_line_id"] != asn_line_id].copy()
+            eta_str = str(normalized_eta_date or "").strip()
+            try:
+                date.fromisoformat(eta_str)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Invalid normalized_eta_date '{normalized_eta_date}': expected YYYY-MM-DD."
+                ) from exc
 
-            self._log_audit_event(
-                event_type="OVERRIDE_APPROVED",
-                asn_line_id=asn_line_id,
-                resolved_part_num=resolved_part_num,
-                normalized_qty=normalized_qty,
-                normalized_uom=normalized_uom,
-                action=action,
-                operator_id=user,
-            )
+            qty_val = float(normalized_qty)
+            if not math.isfinite(qty_val) or qty_val < 0.0:
+                raise ValueError(f"Invalid normalized_qty '{normalized_qty}': expected non-negative finite number.")
 
             resolved_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ov_df = self.tables["ASN_PLANNER_OVERRIDES"]
+            ov_df = ov_df[ov_df["asn_line_id"] != asn_line_id].copy()
             new_row = pd.DataFrame(
                 [
                     {
                         "asn_line_id": asn_line_id,
                         "resolved_part_num": resolved_part_num,
-                        "normalized_qty": float(normalized_qty),
+                        "normalized_qty": qty_val,
                         "normalized_uom": normalized_uom,
-                        "normalized_eta_date": normalized_eta_date,
+                        "normalized_eta_date": eta_str,
                         "resolution_action": action,
                         "resolved_by": user,
                         "resolved_at": resolved_ts,
@@ -1218,10 +1466,8 @@ class TonoplastClient:
                 ]
             )
             updated = new_row if len(ov_df) == 0 else pd.concat([ov_df, new_row], ignore_index=True)
-            self.tables["ASN_PLANNER_OVERRIDES"] = updated
-            updated.to_csv(self.data_dir / "asn_planner_overrides.csv", index=False)
 
-            try:
+            def _db_upsert() -> None:
                 assert self.conn is not None
                 self.conn.execute(
                     f"""
@@ -1233,19 +1479,29 @@ class TonoplastClient:
                     [
                         str(asn_line_id),
                         str(resolved_part_num),
-                        float(normalized_qty),
+                        qty_val,
                         str(normalized_uom),
-                        str(normalized_eta_date),
+                        eta_str,
                         str(action),
                         str(user),
                         resolved_ts,
                     ],
                 )
-                self._table_snapshots["ASN_PLANNER_OVERRIDES"] = id(updated)
-                self._baseline_cache = None
-                self.state_version += 1
-            except Exception as exc:
-                raise DatabaseWriteError(f"Planner override for {asn_line_id} failed: {exc}") from exc
+
+            self._apply_override_and_audit(
+                db_op=_db_upsert,
+                updated_ov=updated,
+                audit_kwargs={
+                    "event_type": "OVERRIDE_APPROVED",
+                    "asn_line_id": asn_line_id,
+                    "resolved_part_num": resolved_part_num,
+                    "normalized_qty": qty_val,
+                    "normalized_uom": normalized_uom,
+                    "action": action,
+                    "operator_id": user,
+                },
+                error_prefix=f"Planner override for {asn_line_id} failed",
+            )
 
         for sink in self.plugins.notification_sinks:
             sink.notify_shortage(
@@ -1278,30 +1534,28 @@ class TonoplastClient:
 
             reverted = target_rows.iloc[0]
             remaining_ov = ov_df[ov_df["asn_line_id"] != asn_line_id].copy()
-            self.tables["ASN_PLANNER_OVERRIDES"] = remaining_ov
-            remaining_ov.to_csv(self.data_dir / "asn_planner_overrides.csv", index=False)
 
-            self._log_audit_event(
-                event_type="OVERRIDE_REVERTED",
-                asn_line_id=asn_line_id,
-                resolved_part_num=str(reverted.get("resolved_part_num", "UNKNOWN")),
-                normalized_qty=float(reverted.get("normalized_qty", 0.0)),
-                normalized_uom=str(reverted.get("normalized_uom", "EA")),
-                action="ROLLBACK_REVERT_TO_BASELINE",
-                operator_id=user,
-            )
-
-            try:
+            def _db_delete() -> None:
                 assert self.conn is not None
                 self.conn.execute(
                     f"DELETE FROM {self.sql_schema}.ASN_PLANNER_OVERRIDES WHERE asn_line_id = ?",
                     [asn_line_id],
                 )
-                self._table_snapshots["ASN_PLANNER_OVERRIDES"] = id(remaining_ov)
-                self._baseline_cache = None
-                self.state_version += 1
-            except Exception as exc:
-                raise DatabaseWriteError(f"Revert of override {asn_line_id} failed: {exc}") from exc
+
+            self._apply_override_and_audit(
+                db_op=_db_delete,
+                updated_ov=remaining_ov,
+                audit_kwargs={
+                    "event_type": "OVERRIDE_REVERTED",
+                    "asn_line_id": asn_line_id,
+                    "resolved_part_num": str(reverted.get("resolved_part_num", "UNKNOWN")),
+                    "normalized_qty": float(reverted.get("normalized_qty", 0.0)),
+                    "normalized_uom": str(reverted.get("normalized_uom", "EA")),
+                    "action": "ROLLBACK_REVERT_TO_BASELINE",
+                    "operator_id": user,
+                },
+                error_prefix=f"Revert of override {asn_line_id} failed",
+            )
 
         return round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -1312,38 +1566,46 @@ class TonoplastClient:
         with _DUCKDB_LOCK:
             self._ensure_ready()
             empty_ov = self._empty_table_df("ASN_PLANNER_OVERRIDES")
-            self.tables["ASN_PLANNER_OVERRIDES"] = empty_ov
-            empty_ov.to_csv(self.data_dir / "asn_planner_overrides.csv", index=False)
 
-            self._log_audit_event(
-                event_type="ALL_OVERRIDES_RESET",
-                asn_line_id="ALL",
-                resolved_part_num="ALL",
-                normalized_qty=0.0,
-                normalized_uom="ALL",
-                action="SYSTEM_RESET_ALL_OVERRIDES",
-                operator_id="materials_planner",
-            )
-
-            try:
+            def _db_clear() -> None:
                 assert self.conn is not None
                 self.conn.execute(f"DELETE FROM {self.sql_schema}.ASN_PLANNER_OVERRIDES")
-                self._table_snapshots["ASN_PLANNER_OVERRIDES"] = id(empty_ov)
-                self._baseline_cache = None
-                self.state_version += 1
-            except Exception as exc:
-                raise DatabaseWriteError(f"Planner overrides reset failed: {exc}") from exc
+
+            self._apply_override_and_audit(
+                db_op=_db_clear,
+                updated_ov=empty_ov,
+                audit_kwargs={
+                    "event_type": "ALL_OVERRIDES_RESET",
+                    "asn_line_id": "ALL",
+                    "resolved_part_num": "ALL",
+                    "normalized_qty": 0.0,
+                    "normalized_uom": "ALL",
+                    "action": "SYSTEM_RESET_ALL_OVERRIDES",
+                    "operator_id": "materials_planner",
+                },
+                error_prefix="Planner overrides reset failed",
+            )
 
         return round((time.perf_counter() - t0) * 1000.0, 2)
 
-    @staticmethod
-    def _excel_safe_df(df: pd.DataFrame) -> pd.DataFrame:
-        """Strip tz-aware timestamps cleanly so openpyxl writes every frame without error."""
+    @classmethod
+    def _escape_excel_formula(cls, val: Any) -> Any:
+        if isinstance(val, str) and val and (
+            val[0] in _FORMULA_PREFIX_CHARS or val.lstrip()[:1] in ("=", "+", "@")
+        ):
+            return "'" + val
+        return val
+
+    @classmethod
+    def _excel_safe_df(cls, df: pd.DataFrame) -> pd.DataFrame:
+        """Strip tz-aware timestamps and neutralize spreadsheet formula injection prefixes."""
         safe = df.copy()
         for col in safe.columns:
             dtype = safe[col].dtype
             if pd.api.types.is_datetime64_any_dtype(dtype):
                 safe[col] = safe[col].astype(str)
+            elif dtype == object or pd.api.types.is_string_dtype(dtype):
+                safe[col] = safe[col].map(cls._escape_excel_formula)
         return safe
 
     def export_reconciliation_workbook(self) -> bytes:

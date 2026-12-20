@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Command, Download, PanelLeft, Play, RotateCcw, Search, Table2, Upload } from 'lucide-react';
 import type { TableSchemaMeta } from '../lib/api';
 import { getTableLabel } from '../lib/tableMeta';
@@ -31,12 +31,16 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [activeIdx, setActiveIdx] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIdx(0);
-    }
+    if (!open) return;
+    const prevFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setQuery('');
+    setActiveIdx(0);
+    return () => {
+      prevFocused?.focus?.();
+    };
   }, [open]);
 
   const items = useMemo(() => {
@@ -180,6 +184,29 @@ export function CommandPalette({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command and SQL Palette"
+        onKeyDown={(e) => {
+          if (e.key === 'Tab' && dialogRef.current) {
+            const focusables = Array.from(
+              dialogRef.current.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+              )
+            );
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (e.shiftKey && document.activeElement === first) {
+              e.preventDefault();
+              last.focus();
+            } else if (!e.shiftKey && document.activeElement === last) {
+              e.preventDefault();
+              first.focus();
+            }
+          }
+        }}
         className="w-full max-w-xl bg-surface border border-border shadow-xl rounded-sm overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
@@ -188,6 +215,7 @@ export function CommandPalette({
           <input
             autoFocus
             type="text"
+            aria-label="Search views, tables, SQL queries, or workspace actions"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -206,7 +234,7 @@ export function CommandPalette({
               }
             }}
             placeholder="Jump to view, import ERP table, run SQL, or trigger action..."
-            className="flex-1 bg-transparent text-xs text-ink placeholder:text-moss focus:outline-none"
+            className="flex-1 bg-transparent text-xs text-ink placeholder:text-moss"
           />
           <kbd className="rounded-xs border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px] text-moss">
             ESC

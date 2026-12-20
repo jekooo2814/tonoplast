@@ -23,6 +23,7 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
   const [preview, setPreview] = useState<PreviewIngestResponse | null>(null);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [profileJson, setProfileJson] = useState('');
+  const [profileName, setProfileName] = useState('');
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -64,6 +65,14 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
       const res = await api.previewIngest(table, fd);
       setPreview(res);
       if (res.selected_sheet) setSelectedSheet(res.selected_sheet);
+      if (opts?.mappingJson) {
+        if (res.stock_bucket_mode === 'gross_physical' || res.stock_bucket_mode === 'unrestricted_only') {
+          setBucketMode(res.stock_bucket_mode);
+        }
+        if (res.date_format === 'DD/MM/YYYY' || res.date_format === 'MM/DD/YYYY') {
+          setDateFormat(res.date_format);
+        }
+      }
 
       const allCanon = new Set([...res.required_columns, ...res.optional_columns]);
       const canonToSrc: Record<string, string> = {};
@@ -116,7 +125,7 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
     }
     return JSON.stringify({
       version: 1,
-      target_table: selectedTable,
+      table_name: selectedTable,
       stock_bucket_mode: bucketMode,
       date_format: dateFormat,
       explicit_mapping: srcToCanon,
@@ -234,6 +243,8 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
                         onClick={() => {
                           setSelectedTable(t.table_name);
                           setSelectedSheet('');
+                          setProfileJson('');
+                          setProfileName('');
                           if (file) void runPreview(file, t.table_name);
                         }}
                         className={`w-full px-3 py-2 text-left transition-colors ${
@@ -294,7 +305,17 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
                 <span className="font-semibold text-moss uppercase">Regional Date Format</span>
                 <select
                   value={dateFormat}
-                  onChange={(e) => setDateFormat(e.target.value as 'DD/MM/YYYY' | 'MM/DD/YYYY')}
+                  onChange={(e) => {
+                    const nextFmt = e.target.value as 'DD/MM/YYYY' | 'MM/DD/YYYY';
+                    setDateFormat(nextFmt);
+                    if (file) {
+                      void runPreview(file, selectedTable, {
+                        sheet: selectedSheet || undefined,
+                        mappingJson: profileJson || undefined,
+                        dateFmt: nextFmt,
+                      });
+                    }
+                  }}
                   className="w-full h-7 rounded-sm border border-border bg-surface px-2 text-xs text-ink"
                 >
                   <option value="DD/MM/YYYY">DD/MM/YYYY (India / EU / ISO)</option>
@@ -307,16 +328,43 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
                   <span className="font-semibold text-moss uppercase">Stock Bucket Mode</span>
                   <select
                     value={bucketMode}
-                    onChange={(e) => setBucketMode(e.target.value as 'gross_physical' | 'unrestricted_only')}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as 'gross_physical' | 'unrestricted_only';
+                      setBucketMode(nextMode);
+                      if (file) {
+                        void runPreview(file, selectedTable, {
+                          sheet: selectedSheet || undefined,
+                          mappingJson: profileJson || undefined,
+                          bucket: nextMode,
+                        });
+                      }
+                    }}
                     className="w-full h-7 rounded-sm border border-border bg-surface px-2 text-xs text-ink"
                   >
-                    <option value="gross_physical">gross_physical (Unrestricted + Blocked)</option>
-                    <option value="unrestricted_only">unrestricted_only</option>
+                    <option value="gross_physical">Gross Physical Count (Deduct QA Hold from Counted)</option>
+                    <option value="unrestricted_only">Unrestricted Stock Only (QA Hold Already Excluded, e.g. SAP MB52)</option>
                   </select>
                 </label>
               ) : (
-                <label className="block space-y-1 text-[11px]">
-                  <span className="font-semibold text-moss uppercase">Load Saved Mapping Profile (.json)</span>
+                <div className="block space-y-1 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-moss uppercase">
+                      Load Saved Mapping Profile (.json)
+                    </span>
+                    {profileJson && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileJson('');
+                          setProfileName('');
+                          if (file) void runPreview(file, selectedTable, { sheet: selectedSheet || undefined });
+                        }}
+                        className="text-[10.5px] font-semibold text-danger hover:underline"
+                      >
+                        Clear{profileName ? ` (${profileName})` : ''}
+                      </button>
+                    )}
+                  </div>
                   <input
                     type="file"
                     accept=".json"
@@ -325,11 +373,12 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
                       if (!jf) return;
                       const txt = await jf.text();
                       setProfileJson(txt);
+                      setProfileName(jf.name);
                       if (file) void runPreview(file, selectedTable, { sheet: selectedSheet, mappingJson: txt });
                     }}
                     className="block w-full text-[11px] text-moss file:mr-2 file:rounded-sm file:border file:border-border file:bg-surface file:px-2 file:py-0.5 file:text-[11px] file:font-semibold file:text-ink"
                   />
-                </label>
+                </div>
               )}
             </div>
 
@@ -341,7 +390,7 @@ export function ImportMapperTab({ onRefresh, initialTable, tableRowCounts }: Imp
                   onChange={(e) => {
                     const s = e.target.value;
                     setSelectedSheet(s);
-                    if (file) void runPreview(file, selectedTable, { sheet: s });
+                    if (file) void runPreview(file, selectedTable, { sheet: s, mappingJson: profileJson || undefined });
                   }}
                   className="h-7 rounded-sm border border-border bg-surface px-2 text-xs text-ink"
                 >

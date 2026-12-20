@@ -60,7 +60,11 @@ from tonoplast.ingestion import (
 _DEFAULT_MAX_UPLOAD_MB = 25.0
 _READONLY_SQL_RE = re.compile(r"^\s*(SELECT|WITH|DESCRIBE|SHOW|EXPLAIN)\b", re.IGNORECASE)
 _WRITE_SQL_KEYWORDS_RE = re.compile(
-    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|PRAGMA|SET)\b",
+    r"\b("
+    r"INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|PRAGMA|SET|"
+    r"RESET|USE|CALL|EXPORT|IMPORT|LOAD|INSTALL|CHECKPOINT|VACUUM|FORCE|"
+    r"duckdb_secrets|current_setting|getenv"
+    r")\b",
     re.IGNORECASE,
 )
 
@@ -633,8 +637,11 @@ def create_app(
                 action=req.action,
                 user=req.user,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         except DatabaseWriteError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
+            status = 403 if "permission" in str(exc).lower() else 500
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
         return {"status": "committed", "latency_ms": latency_ms, "asn_line_id": req.asn_line_id}
 
     @v1.delete("/overrides/{asn_line_id}", tags=["Triage"])
@@ -643,12 +650,18 @@ def create_app(
         user: str = "api_operator",
         _: None = Depends(require_write_access),
     ) -> Dict[str, Any]:
-        latency_ms = active_client().revert_planner_override(asn_line_id=asn_line_id, user=user)
+        try:
+            latency_ms = active_client().revert_planner_override(asn_line_id=asn_line_id, user=user)
+        except DatabaseWriteError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"status": "reverted", "latency_ms": latency_ms, "asn_line_id": asn_line_id}
 
     @v1.post("/overrides/reset", tags=["Triage"])
     def reset_overrides(_: None = Depends(require_write_access)) -> Dict[str, Any]:
-        latency_ms = active_client().reset_planner_overrides()
+        try:
+            latency_ms = active_client().reset_planner_overrides()
+        except DatabaseWriteError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"status": "reset", "latency_ms": latency_ms}
 
     @v1.get("/audit", tags=["Audit"])
@@ -665,7 +678,7 @@ def create_app(
         if not _is_readonly_sql(req.query):
             raise HTTPException(
                 status_code=400,
-                detail="Only read-only SELECT, WITH, DESCRIBE, SHOW, or EXPLAIN queries are permitted.",
+                detail="Only single-statement read-only SELECT, WITH, DESCRIBE, SHOW, or EXPLAIN queries against workspace tables are permitted.",
             )
         stripped = (req.query or "").strip().rstrip(";")
         c = active_client()
@@ -843,7 +856,11 @@ def create_app(
 
         content = await _read_bounded_upload(file, max_upload_bytes, resolved_upload_mb)
         try:
-            sheet_arg: str | int = str(raw_sheet).strip() if raw_sheet and str(raw_sheet).strip() else 0
+            if raw_sheet and str(raw_sheet).strip():
+                sheet_arg: str | int = str(raw_sheet).strip()
+            else:
+                sheets = list_excel_sheets(content, filename=file.filename)
+                sheet_arg = _pick_default_sheet(sheets, table_key)
             raw_df = load_tabular_file(content, filename=file.filename, sheet_name=sheet_arg)
             report = validate_and_prepare_table(
                 raw_df,
@@ -873,7 +890,10 @@ def create_app(
             )
 
         c = active_client()
-        rows = c.ingest_table(report.table_name, report.dataframe)
+        try:
+            rows = c.ingest_table(report.table_name, report.dataframe)
+        except DatabaseWriteError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         return {
             "status": "ingested",
             "table_name": report.table_name,
@@ -943,7 +963,13 @@ def create_app(
 
     @v1.get("/export/reconciliation", tags=["Export"])
     def export_reconciliation_pack() -> Response:
-        content = active_client().export_reconciliation_workbook()
+        try:
+            content = active_client().export_reconciliation_workbook()
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Failed generating reconciliation workbook: {exc}",
+            ) from exc
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

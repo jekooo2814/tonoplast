@@ -177,6 +177,8 @@ export function TopCommandBar({
             <button
               type="button"
               onClick={() => setOpenMenu((m) => (m === 'workspace' ? null : 'workspace'))}
+              aria-expanded={openMenu === 'workspace'}
+              aria-haspopup="menu"
               className={`h-7 px-2 rounded-sm font-medium transition-colors whitespace-nowrap ${
                 openMenu === 'workspace'
                   ? 'bg-white/18 text-white'
@@ -458,8 +460,10 @@ export function TopCommandBar({
             <button
               type="button"
               onClick={() => setNewWsOpen((v) => !v)}
+              aria-label="Create new plant workspace"
+              aria-expanded={newWsOpen}
               title="Create new plant workspace"
-              className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-sm border border-white/20 bg-white/10 hover:bg-white/18 text-white/80 hover:text-white"
+              className="h-7 w-7 shrink-0 inline-flex items-center justify-center rounded-sm border border-white/20 bg-white/10 hover:bg-white/18 text-white/85 hover:text-white"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -477,10 +481,11 @@ export function TopCommandBar({
           <div className="absolute left-36 top-11 z-50 bg-surface border border-border shadow-xl rounded-sm p-2.5 flex items-center gap-1.5 text-ink">
             <input
               type="text"
+              aria-label="New plant workspace name"
               value={newWsName}
               onChange={(e) => setNewWsName(e.target.value)}
               placeholder="New plant workspace..."
-              className="h-7 w-44 rounded-sm border border-border bg-ivory px-2 text-xs text-ink focus:outline-none focus:border-forest"
+              className="h-7 w-44 rounded-sm border border-border bg-ivory px-2 text-xs text-ink focus:border-forest"
             />
             <button
               type="button"
@@ -536,6 +541,7 @@ export function TopCommandBar({
           type="button"
           disabled={busy}
           onClick={onRefresh}
+          aria-label="Recompute DuckDB reconciliation views"
           className="h-7 w-7 inline-flex items-center justify-center rounded-sm border border-white/20 bg-white/10 hover:bg-white/18 text-white/85 hover:text-white disabled:opacity-50"
           title="Recompute DuckDB reconciliation views"
         >
